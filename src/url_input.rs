@@ -1,0 +1,76 @@
+//! Turns what the user types in the address bar into a URL.
+
+use std::net::IpAddr;
+
+use url::{Url, form_urlencoded::byte_serialize};
+
+const DIRECT_SCHEMES: [&str; 4] = ["http", "https", "file", "about"];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SearchEngine {
+    DuckDuckGo,
+    Google,
+    Kagi,
+}
+
+impl SearchEngine {
+    pub fn search_url(self, query: &str) -> String {
+        let q: String = byte_serialize(query.as_bytes()).collect();
+        match self {
+            SearchEngine::DuckDuckGo => format!("https://duckduckgo.com/?q={q}"),
+            SearchEngine::Google => format!("https://www.google.com/search?q={q}"),
+            SearchEngine::Kagi => format!("https://kagi.com/search?q={q}"),
+        }
+    }
+}
+
+/// Empty → `None`; known scheme → as typed; localhost/IP → `http://`;
+/// a dotted host without spaces → `https://`; anything else → a search.
+pub fn normalize_input(input: &str, engine: SearchEngine) -> Option<String> {
+    let text = input.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(u) = Url::parse(text) {
+        if DIRECT_SCHEMES.contains(&u.scheme()) {
+            return Some(text.to_string());
+        }
+    }
+    if !text.contains(char::is_whitespace) {
+        let host_port = text.split('/').next().unwrap_or(text);
+        let host = host_port.rsplit_once(':').map_or(host_port, |(h, _)| h);
+        if host == "localhost" || host.parse::<IpAddr>().is_ok() {
+            return Some(format!("http://{text}"));
+        }
+        if host.contains('.') && !host.starts_with('.') && !host.ends_with('.') {
+            if let Ok(u) = Url::parse(&format!("https://{text}")) {
+                if u.host_str().is_some() {
+                    return Some(format!("https://{text}"));
+                }
+            }
+        }
+    }
+    Some(engine.search_url(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_inputs() {
+        let d = SearchEngine::DuckDuckGo;
+        assert_eq!(normalize_input("github.com", d).unwrap(), "https://github.com");
+        assert_eq!(normalize_input("  https://x.org/a  ", d).unwrap(), "https://x.org/a");
+        assert_eq!(normalize_input("localhost:8080", d).unwrap(), "http://localhost:8080");
+        assert_eq!(normalize_input("192.168.0.1", d).unwrap(), "http://192.168.0.1");
+        assert_eq!(normalize_input("rust gtk4", d).unwrap(), "https://duckduckgo.com/?q=rust+gtk4");
+        assert_eq!(normalize_input("about:blank", d).unwrap(), "about:blank");
+        assert_eq!(normalize_input("   ", d), None);
+    }
+
+    #[test]
+    fn search_urls_per_engine() {
+        assert_eq!(SearchEngine::Kagi.search_url("a&b"), "https://kagi.com/search?q=a%26b");
+    }
+}
