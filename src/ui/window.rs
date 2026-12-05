@@ -21,6 +21,35 @@ use crate::webkit_factory::WebKitFactory;
 
 const DEFAULT_PROFILE: &str = "pessoal";
 const EMPTY_PAGE: &str = "empty";
+/// Icon name of the app (installed under hicolor as `app.cesar.Cesar.png`).
+pub const APP_ICON: &str = "app.cesar.Cesar";
+/// Logo shown on the empty page, embedded so it never depends on install paths.
+const LOGO_PNG: &[u8] = include_bytes!("../../resources/logo/cesar-logo-160.png");
+const EMPTY_LOGO_SIZE: i32 = 120;
+
+/// Shown when no tab is open: the logo and how to open a tab.
+fn empty_page() -> gtk::Widget {
+    let page = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .build();
+    if let Ok(texture) = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from_static(LOGO_PNG)) {
+        let logo = gtk::Picture::for_paintable(&texture);
+        logo.set_size_request(EMPTY_LOGO_SIZE, EMPTY_LOGO_SIZE);
+        logo.set_can_shrink(true);
+        logo.add_css_class("empty-logo");
+        page.append(&logo);
+    }
+    page.append(
+        &gtk::Label::builder()
+            .label("Ctrl+T para abrir uma aba")
+            .css_classes(["empty-page"])
+            .build(),
+    );
+    page.upcast()
+}
 
 struct Inner {
     window: adw::ApplicationWindow,
@@ -70,18 +99,13 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Cesar")
+        .icon_name(APP_ICON)
         .default_width(1280)
         .default_height(800)
         .css_classes(["cesar"])
         .build();
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
-    stack.add_named(
-        &gtk::Label::builder()
-            .label("Ctrl+T para abrir uma aba")
-            .css_classes(["empty-page"])
-            .build(),
-        Some(EMPTY_PAGE),
-    );
+    stack.add_named(&empty_page(), Some(EMPTY_PAGE));
     let frame = SquircleBin::new(CONTENT_RADIUS);
     frame.set_child(Some(&stack));
     frame.set_background(Some(gtk::gdk::RGBA::new(0.086, 0.086, 0.094, 1.0)));

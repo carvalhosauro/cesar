@@ -187,3 +187,7 @@ toast button.text-button:not(.circular):hover {
 toast button.text-button:not(.circular):active {
   opacity: 0.7;
 }
+
+.empty-logo {
+  opacity: 0.9;
+}
