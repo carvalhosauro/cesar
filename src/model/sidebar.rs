@@ -24,7 +24,8 @@ pub enum Place {
 /// The last undoable action. Undo puts tabs back where they were without
 /// removing anything created since.
 enum UndoEntry {
-    Reinsert(Vec<(Tab, Place)>),
+    /// Tabs to put back, and the tab that was active before the action.
+    Reinsert(Vec<(Tab, Place)>, Option<TabId>),
     MoveBack(TabId, Place),
 }
 
@@ -37,6 +38,8 @@ pub struct Sidebar {
     active: Option<TabId>,
     next_id: u64,
     undo: Option<UndoEntry>,
+    /// Bumped every time a new undoable action replaces the previous one.
+    undo_gen: u64,
 }
 
 impl Default for Sidebar {
@@ -67,6 +70,7 @@ impl Sidebar {
             active,
             next_id: max_tab.max(max_folder) + 1,
             undo: None,
+            undo_gen: 0,
         }
     }
 
@@ -108,7 +112,14 @@ impl Sidebar {
 
     pub fn new_tab(&mut self, url: &str) -> TabId {
         let id = TabId(self.next());
-        self.tabs.insert(id, Tab { id, url: url.to_string(), title: String::new() });
+        self.tabs.insert(
+            id,
+            Tab {
+                id,
+                url: url.to_string(),
+                title: String::new(),
+            },
+        );
         self.loose.insert(0, id);
         self.active = Some(id);
         id
@@ -116,7 +127,12 @@ impl Sidebar {
 
     pub fn add_folder(&mut self, name: &str) -> FolderId {
         let id = FolderId(self.next());
-        self.folders.push(Folder { id, name: name.to_string(), open: false, tabs: vec![] });
+        self.folders.push(Folder {
+            id,
+            name: name.to_string(),
+            open: false,
+            tabs: vec![],
+        });
         id
     }
 
@@ -148,11 +164,10 @@ impl Sidebar {
         let Some(place) = self.detach(id) else { return false };
         let tab = self.tabs.remove(&id).expect("tab present");
         if self.active == Some(id) {
-            self.active = pos.and_then(|p| {
-                order.get(p + 1).copied().or_else(|| p.checked_sub(1).map(|q| order[q]))
-            });
+            self.active = pos.and_then(|p| order.get(p + 1).copied().or_else(|| p.checked_sub(1).map(|q| order[q])));
         }
-        self.undo = Some(UndoEntry::Reinsert(vec![(tab, place)]));
+        // Undoing a single close re-activates the restored tab, so no previous tab is needed.
+        self.remember(UndoEntry::Reinsert(vec![(tab, place)], None));
         true
     }
 
@@ -162,15 +177,17 @@ impl Sidebar {
         }
         let Some(place) = self.detach(id) else { return false };
         self.pins.push(id);
-        self.undo = Some(UndoEntry::MoveBack(id, place));
+        self.remember(UndoEntry::MoveBack(id, place));
         true
     }
 
     pub fn unpin(&mut self, id: TabId) -> bool {
-        let Some(i) = self.pins.iter().position(|&t| t == id) else { return false };
+        let Some(i) = self.pins.iter().position(|&t| t == id) else {
+            return false;
+        };
         self.pins.remove(i);
         self.loose.insert(0, id);
-        self.undo = Some(UndoEntry::MoveBack(id, Place::Pin(i)));
+        self.remember(UndoEntry::MoveBack(id, Place::Pin(i)));
         true
     }
 
@@ -190,24 +207,25 @@ impl Sidebar {
         if n == 0 {
             return 0;
         }
+        let previous = self.active;
         let removed: Vec<(Tab, Place)> = std::mem::take(&mut self.loose)
             .into_iter()
             .enumerate()
             .map(|(i, id)| (self.tabs.remove(&id).expect("tab present"), Place::Loose(i)))
             .collect();
-        if let Some(a) = self.active {
-            if !self.tabs.contains_key(&a) {
-                self.active = self.visual_order().first().copied();
-            }
+        if let Some(a) = self.active
+            && !self.tabs.contains_key(&a)
+        {
+            self.active = self.visual_order().first().copied();
         }
-        self.undo = Some(UndoEntry::Reinsert(removed));
+        self.remember(UndoEntry::Reinsert(removed, previous));
         n
     }
 
     pub fn undo(&mut self) -> bool {
         match self.undo.take() {
             None => false,
-            Some(UndoEntry::Reinsert(mut entries)) => {
+            Some(UndoEntry::Reinsert(mut entries, previous)) => {
                 entries.sort_by_key(|(_, p)| place_index(*p));
                 let single = entries.len() == 1;
                 for (tab, place) in entries {
@@ -217,6 +235,9 @@ impl Sidebar {
                     if single {
                         self.active = Some(id);
                     }
+                }
+                if !single && let Some(prev) = previous.filter(|p| self.tabs.contains_key(p)) {
+                    self.active = Some(prev);
                 }
                 true
             }
@@ -231,15 +252,41 @@ impl Sidebar {
         }
     }
 
-    pub fn set_title(&mut self, id: TabId, title: &str) {
-        if let Some(t) = self.tabs.get_mut(&id) {
-            t.title = title.to_string();
+    /// Identifies the current undoable action; a toast keeps it so its button
+    /// only undoes the action it announced.
+    pub fn undo_token(&self) -> u64 {
+        self.undo_gen
+    }
+
+    /// Undoes only if `token` still names the latest undoable action.
+    pub fn undo_if(&mut self, token: u64) -> bool {
+        token == self.undo_gen && self.undo()
+    }
+
+    fn remember(&mut self, entry: UndoEntry) {
+        self.undo_gen += 1;
+        self.undo = Some(entry);
+    }
+
+    /// Returns whether the title changed.
+    pub fn set_title(&mut self, id: TabId, title: &str) -> bool {
+        match self.tabs.get_mut(&id) {
+            Some(t) if t.title != title => {
+                t.title = title.to_string();
+                true
+            }
+            _ => false,
         }
     }
 
-    pub fn set_url(&mut self, id: TabId, url: &str) {
-        if let Some(t) = self.tabs.get_mut(&id) {
-            t.url = url.to_string();
+    /// Returns whether the URL changed.
+    pub fn set_url(&mut self, id: TabId, url: &str) -> bool {
+        match self.tabs.get_mut(&id) {
+            Some(t) if t.url != url => {
+                t.url = url.to_string();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -399,8 +446,49 @@ mod tests {
     }
 
     #[test]
+    fn stale_undo_token_does_not_undo_a_later_action() {
+        let mut s = Sidebar::new();
+        let a = s.new_tab("a");
+        let b = s.new_tab("b");
+        s.close(a);
+        let close_token = s.undo_token();
+        s.pin(b);
+        assert!(!s.undo_if(close_token));
+        assert_eq!(s.pins(), &[b]);
+        assert!(s.tab(a).is_none());
+        assert!(s.undo_if(s.undo_token()));
+        assert!(s.pins().is_empty());
+    }
+
+    #[test]
+    fn undo_clear_restores_the_active_tab() {
+        let mut s = Sidebar::new();
+        let a = s.new_tab("a");
+        let _b = s.new_tab("b");
+        s.activate(a);
+        s.clear_loose();
+        assert_eq!(s.active(), None);
+        assert!(s.undo());
+        assert_eq!(s.active(), Some(a));
+    }
+
+    #[test]
+    fn set_title_reports_whether_the_shown_title_changed() {
+        let mut s = Sidebar::new();
+        let a = s.new_tab("https://a.com");
+        assert!(s.set_title(a, "A"));
+        assert!(!s.set_title(a, "A"));
+        assert!(!s.set_url(a, "https://a.com"));
+        assert!(s.set_url(a, "https://b.com"));
+    }
+
+    #[test]
     fn from_parts_continues_ids() {
-        let t = Tab { id: TabId(7), url: "u".into(), title: "".into() };
+        let t = Tab {
+            id: TabId(7),
+            url: "u".into(),
+            title: "".into(),
+        };
         let mut s = Sidebar::from_parts(vec![t], vec![], vec![], vec![TabId(7)], Some(TabId(7)));
         assert_eq!(s.new_tab("x"), TabId(8));
     }

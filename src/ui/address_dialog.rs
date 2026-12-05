@@ -17,7 +17,11 @@ pub fn ask_address(parent: &impl IsA<gtk::Widget>, initial: &str, on_submit: imp
         .margin_end(18)
         .build();
     content.append(&entry);
-    let dialog = adw::Dialog::builder().title("Abrir endereço").content_width(560).child(&content).build();
+    let dialog = adw::Dialog::builder()
+        .title("Abrir endereço")
+        .content_width(560)
+        .child(&content)
+        .build();
     let d = dialog.downgrade();
     entry.connect_activate(move |e| {
         on_submit(e.text().to_string());

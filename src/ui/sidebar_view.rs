@@ -80,7 +80,10 @@ fn hover_bin(radius: f64, base: Option<gdk::RGBA>) -> SquircleBin {
 }
 
 fn host_of(tab: &Tab) -> String {
-    url::Url::parse(&tab.url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default()
+    url::Url::parse(&tab.url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 fn favicon(tab: &Tab, size: i32, letter_class: &str) -> SquircleBin {
@@ -112,14 +115,21 @@ impl SidebarView {
             .hexpand(false)
             .build();
 
-        let top = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(6).height_request(32).build();
+        let top = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .height_request(32)
+            .build();
         let controls = gtk::WindowControls::new(gtk::PackType::Start);
         controls.set_decoration_layout(Some("close,minimize,maximize:"));
         controls.set_valign(gtk::Align::Center);
         top.append(&controls);
         let spacer = gtk::Box::builder().hexpand(true).build();
         top.append(&spacer);
-        let nav_buttons = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(2).build();
+        let nav_buttons = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(2)
+            .build();
         let fold = icon_button("cesar-sidebar-symbolic", "Dobrar coluna · Ctrl+S");
         emit(&on_action, &fold, || SidebarAction::ToggleFold);
         let back = icon_button("go-previous-symbolic", "Voltar · Alt+←");
@@ -133,10 +143,21 @@ impl SidebarView {
         let handle = gtk::WindowHandle::builder().child(&top).build();
         root.append(&handle);
 
-        let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).vexpand(true).build();
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .vexpand(true)
+            .build();
         root.append(&body);
 
-        SidebarView { root, body, nav_buttons, back, forward, on_action }
+        SidebarView {
+            root,
+            body,
+            nav_buttons,
+            back,
+            forward,
+            on_action,
+        }
     }
 
     pub fn widget(&self) -> &gtk::Box {
@@ -144,7 +165,8 @@ impl SidebarView {
     }
 
     pub fn render(&self, s: &Sidebar, folded: bool, nav: &NavState) {
-        self.root.set_width_request(if folded { SIDEBAR_WIDTH_FOLDED } else { SIDEBAR_WIDTH });
+        self.root
+            .set_width_request(if folded { SIDEBAR_WIDTH_FOLDED } else { SIDEBAR_WIDTH });
         self.nav_buttons.set_visible(!folded);
         self.back.set_sensitive(nav.can_back);
         self.forward.set_sensitive(nav.can_forward);
@@ -157,7 +179,10 @@ impl SidebarView {
         self.body.append(&self.pins(s, active, folded));
         self.body.append(&divider());
 
-        let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).build();
+        let list = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
         for f in s.folders() {
             list.append(&self.folder(s, f, active, folded));
         }
@@ -186,18 +211,31 @@ impl SidebarView {
             emit(&self.on_action, &unfold, || SidebarAction::ToggleFold);
             let search = icon_button("cesar-search-symbolic", "Buscar · Ctrl+T");
             emit(&self.on_action, &search, || SidebarAction::OpenAddress);
-            let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).halign(gtk::Align::Center).build();
+            let col = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(6)
+                .halign(gtk::Align::Center)
+                .build();
             col.append(&unfold);
             col.append(&search);
             return col.upcast();
         }
         let bin = SquircleBin::new(10.0);
         bin.set_background(Some(hover_bg()));
-        let row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(10).margin_start(12).margin_end(12).build();
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
         let shield = gtk::Image::from_icon_name("cesar-shield-symbolic");
         shield.add_css_class("shield");
         row.append(&shield);
-        let host = if nav.host.is_empty() { "Buscar ou digitar endereço".to_string() } else { nav.host.clone() };
+        let host = if nav.host.is_empty() {
+            "Buscar ou digitar endereço".to_string()
+        } else {
+            nav.host.clone()
+        };
         let label = gtk::Label::builder()
             .label(host)
             .xalign(0.0)
@@ -206,7 +244,12 @@ impl SidebarView {
             .css_classes(["address-text"])
             .build();
         row.append(&label);
-        let button = gtk::Button::builder().child(&row).css_classes(["flat"]).height_request(38).tooltip_text("Buscar ou digitar endereço · Ctrl+L").build();
+        let button = gtk::Button::builder()
+            .child(&row)
+            .css_classes(["flat"])
+            .height_request(38)
+            .tooltip_text("Buscar ou digitar endereço · Ctrl+L")
+            .build();
         emit(&self.on_action, &button, || SidebarAction::OpenAddress);
         bin.set_child(Some(&button));
         bin.upcast()
@@ -218,10 +261,16 @@ impl SidebarView {
             bin.set_border(Some((subtle_border(), 1.0)));
             bin.set_height_request(40);
             let text = if folded { "+" } else { "Fixe abas aqui · Ctrl+D" };
-            bin.set_child(Some(&gtk::Label::builder().label(text).css_classes(["pins-empty"]).build()));
+            bin.set_child(Some(
+                &gtk::Label::builder().label(text).css_classes(["pins-empty"]).build(),
+            ));
             return bin.upcast();
         }
-        let grid = gtk::Grid::builder().column_spacing(6).row_spacing(6).column_homogeneous(true).build();
+        let grid = gtk::Grid::builder()
+            .column_spacing(6)
+            .row_spacing(6)
+            .column_homogeneous(true)
+            .build();
         let cols = if folded { 1 } else { PIN_COLUMNS };
         for (i, &id) in s.pins().iter().enumerate() {
             let Some(tab) = s.tab(id) else { continue };
@@ -255,33 +304,73 @@ impl SidebarView {
         // Keep the grid at `cols` columns even when the last row is not full.
         let n = s.pins().len() as i32;
         for i in n..((n + cols - 1) / cols) * cols {
-            grid.attach(&gtk::Box::new(gtk::Orientation::Horizontal, 0), i % cols, i / cols, 1, 1);
+            grid.attach(
+                &gtk::Box::new(gtk::Orientation::Horizontal, 0),
+                i % cols,
+                i / cols,
+                1,
+                1,
+            );
         }
         grid.upcast()
     }
 
     fn folder(&self, s: &Sidebar, f: &Folder, active: Option<TabId>, folded: bool) -> gtk::Widget {
-        let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).build();
-        let header = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(8).margin_start(8).margin_end(8).build();
+        let col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        let header = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
         if !folded {
-            let chevron = if f.open { "pan-down-symbolic" } else { "pan-end-symbolic" };
+            let chevron = if f.open {
+                "pan-down-symbolic"
+            } else {
+                "pan-end-symbolic"
+            };
             header.append(&gtk::Image::from_icon_name(chevron));
         }
         header.append(&gtk::Image::from_icon_name("cesar-folder-symbolic"));
         if !folded {
-            header.append(&gtk::Label::builder().label(&f.name).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).css_classes(["folder-name"]).build());
-            header.append(&gtk::Label::builder().label(f.tabs.len().to_string()).css_classes(["count"]).build());
+            header.append(
+                &gtk::Label::builder()
+                    .label(&f.name)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(pango::EllipsizeMode::End)
+                    .css_classes(["folder-name"])
+                    .build(),
+            );
+            header.append(
+                &gtk::Label::builder()
+                    .label(f.tabs.len().to_string())
+                    .css_classes(["count"])
+                    .build(),
+            );
         } else {
             header.set_halign(gtk::Align::Center);
         }
-        let button = gtk::Button::builder().child(&header).css_classes(["flat"]).height_request(34).tooltip_text(format!("{} · {} abas", f.name, f.tabs.len())).build();
+        let button = gtk::Button::builder()
+            .child(&header)
+            .css_classes(["flat"])
+            .height_request(34)
+            .tooltip_text(format!("{} · {} abas", f.name, f.tabs.len()))
+            .build();
         let id = f.id;
         emit(&self.on_action, &button, move || SidebarAction::ToggleFolder(id));
         let bin = hover_bin(ROW_RADIUS, None);
         bin.set_child(Some(&button));
         col.append(&bin);
         if f.open && !folded {
-            let tabs = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).margin_start(16).build();
+            let tabs = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(2)
+                .margin_start(16)
+                .build();
             for &tid in &f.tabs {
                 if let Some(tab) = s.tab(tid) {
                     tabs.append(&self.tab_row(tab, active == Some(tid), folded));
@@ -293,18 +382,42 @@ impl SidebarView {
     }
 
     fn new_tab_row(&self, can_clear: bool) -> gtk::Widget {
-        let row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(4).build();
-        let inner = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(10).margin_start(10).build();
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(4)
+            .build();
+        let inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .margin_start(10)
+            .build();
         inner.append(&gtk::Image::from_icon_name("list-add-symbolic"));
-        inner.append(&gtk::Label::builder().label("Nova aba").css_classes(["muted-action"]).build());
-        let new_tab = gtk::Button::builder().child(&inner).css_classes(["flat"]).height_request(34).hexpand(true).tooltip_text("Ctrl+T").build();
+        inner.append(
+            &gtk::Label::builder()
+                .label("Nova aba")
+                .css_classes(["muted-action"])
+                .build(),
+        );
+        let new_tab = gtk::Button::builder()
+            .child(&inner)
+            .css_classes(["flat"])
+            .height_request(34)
+            .hexpand(true)
+            .tooltip_text("Ctrl+T")
+            .build();
         emit(&self.on_action, &new_tab, || SidebarAction::NewTab);
         let bin = hover_bin(ROW_RADIUS, None);
         bin.set_child(Some(&new_tab));
         bin.set_hexpand(true);
         row.append(&bin);
         if can_clear {
-            let clear = gtk::Button::builder().label("Limpar").css_classes(["flat", "clear-button"]).tooltip_text("Arquiva as abas não fixadas").height_request(26).valign(gtk::Align::Center).build();
+            let clear = gtk::Button::builder()
+                .label("Limpar")
+                .css_classes(["flat", "clear-button"])
+                .tooltip_text("Arquiva as abas não fixadas")
+                .height_request(26)
+                .valign(gtk::Align::Center)
+                .build();
             emit(&self.on_action, &clear, || SidebarAction::ClearLoose);
             row.append(&clear);
         }
@@ -313,29 +426,58 @@ impl SidebarView {
 
     fn tab_row(&self, tab: &Tab, is_active: bool, folded: bool) -> gtk::Widget {
         let id = tab.id;
-        let row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(2).css_classes(["tab-row"]).build();
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(2)
+            .css_classes(["tab-row"])
+            .build();
         if is_active {
             row.add_css_class("active");
         }
-        let content = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(10).margin_start(if folded { 0 } else { 10 }).build();
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .margin_start(if folded { 0 } else { 10 })
+            .build();
         content.append(&favicon(tab, 16, "favicon-letter"));
         if folded {
             content.set_halign(gtk::Align::Center);
         } else {
-            let title = gtk::Label::builder().label(tab.display_title()).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).css_classes(["tab-title"]).build();
+            let title = gtk::Label::builder()
+                .label(tab.display_title())
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["tab-title"])
+                .build();
             if is_active {
                 title.add_css_class("active");
             }
             content.append(&title);
         }
-        let open = gtk::Button::builder().child(&content).css_classes(["flat"]).height_request(34).hexpand(true).tooltip_text(if folded { tab.display_title() } else { host_of(tab) }).build();
+        let open = gtk::Button::builder()
+            .child(&content)
+            .css_classes(["flat"])
+            .height_request(34)
+            .hexpand(true)
+            .tooltip_text(if folded { tab.display_title() } else { host_of(tab) })
+            .build();
         emit(&self.on_action, &open, move || SidebarAction::Activate(id));
         row.append(&open);
         if !folded {
-            let pin = gtk::Button::builder().icon_name("cesar-pin-symbolic").tooltip_text("Fixar · Ctrl+D").css_classes(["flat", "row-action"]).build();
+            let pin = gtk::Button::builder()
+                .icon_name("cesar-pin-symbolic")
+                .tooltip_text("Fixar · Ctrl+D")
+                .css_classes(["flat", "row-action"])
+                .build();
             emit(&self.on_action, &pin, move || SidebarAction::Pin(id));
             row.append(&pin);
-            let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Fechar · Ctrl+W").css_classes(["flat", "row-action", "close"]).margin_end(4).build();
+            let close = gtk::Button::builder()
+                .icon_name("window-close-symbolic")
+                .tooltip_text("Fechar · Ctrl+W")
+                .css_classes(["flat", "row-action", "close"])
+                .margin_end(4)
+                .build();
             emit(&self.on_action, &close, move || SidebarAction::Close(id));
             row.append(&close);
         }
@@ -346,5 +488,9 @@ impl SidebarView {
 }
 
 fn divider() -> gtk::Widget {
-    gtk::Box::builder().css_classes(["divider"]).height_request(1).build().upcast()
+    gtk::Box::builder()
+        .css_classes(["divider"])
+        .height_request(1)
+        .build()
+        .upcast()
 }

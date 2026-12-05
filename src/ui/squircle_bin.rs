@@ -16,9 +16,14 @@ pub fn to_gsk_path(segs: &[Seg]) -> gsk::Path {
         match *s {
             Seg::MoveTo(p) => b.move_to(p.x as f32, p.y as f32),
             Seg::LineTo(p) => b.line_to(p.x as f32, p.y as f32),
-            Seg::CubicTo(c1, c2, p) => {
-                b.cubic_to(c1.x as f32, c1.y as f32, c2.x as f32, c2.y as f32, p.x as f32, p.y as f32)
-            }
+            Seg::CubicTo(c1, c2, p) => b.cubic_to(
+                c1.x as f32,
+                c1.y as f32,
+                c2.x as f32,
+                c2.y as f32,
+                p.x as f32,
+                p.y as f32,
+            ),
             Seg::ArcTo { radius, to } => {
                 b.svg_arc_to(radius as f32, radius as f32, 0.0, false, true, to.x as f32, to.y as f32)
             }

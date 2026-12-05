@@ -154,3 +154,21 @@ window.cesar {
 .shield {
   color: #30d158;
 }
+
+/* Toast action as a text link: no fill, underline on hover. */
+toast button.text-button:not(.circular) {
+  background: none;
+  box-shadow: none;
+  padding: 0 4px;
+  min-height: 0;
+  color: #f5f5f7;
+  font-weight: 600;
+}
+
+toast button.text-button:not(.circular):hover {
+  text-decoration-line: underline;
+}
+
+toast button.text-button:not(.circular):active {
+  opacity: 0.7;
+}

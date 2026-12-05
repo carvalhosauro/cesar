@@ -16,7 +16,10 @@ pub struct Engine<F: ViewFactory> {
 
 impl<F: ViewFactory> Engine<F> {
     pub fn new(factory: F) -> Self {
-        Engine { factory, views: HashMap::new() }
+        Engine {
+            factory,
+            views: HashMap::new(),
+        }
     }
 
     /// Returns the tab's view, creating (and loading `url`) only the first time.

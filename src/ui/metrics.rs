@@ -47,7 +47,9 @@ pub fn tile_color(host: &str) -> gdk::RGBA {
         (0.36, 0.29, 0.54),
         (0.39, 0.39, 0.40),
     ];
-    let h = host.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+    let h = host
+        .bytes()
+        .fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
     let (r, g, b) = PALETTE[(h as usize) % PALETTE.len()];
     gdk::RGBA::new(r, g, b, 1.0)
 }

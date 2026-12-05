@@ -23,7 +23,9 @@ pub enum ProfileError {
 pub fn profile_paths(data_home: &Path, cache_home: &Path, id: &str) -> Result<ProfilePaths, ProfileError> {
     let valid = !id.is_empty()
         && id.len() <= MAX_ID_LEN
-        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if !valid {
         return Err(ProfileError::InvalidId);
     }

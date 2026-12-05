@@ -17,7 +17,10 @@ pub enum Seg {
     LineTo(Pt),
     CubicTo(Pt, Pt, Pt),
     /// Always the small arc, clockwise.
-    ArcTo { radius: f64, to: Pt },
+    ArcTo {
+        radius: f64,
+        to: Pt,
+    },
 }
 
 /// Inner radius of a rounded shape nested `gap` inside one of radius `outer`.
@@ -50,7 +53,15 @@ fn corner_params(radius: f64, smoothing: f64, budget: f64) -> Option<Corner> {
     let c = p3_p4 * beta.to_radians().cos();
     let d = c * beta.to_radians().tan();
     let b = (p - arc_len - c - d) / 3.0;
-    Some(Corner { a: 2.0 * b, b, c, d, p, arc_len, r })
+    Some(Corner {
+        a: 2.0 * b,
+        b,
+        c,
+        d,
+        p,
+        arc_len,
+        r,
+    })
 }
 
 /// Closed clockwise outline of a `width`×`height` rectangle with G2 corners,
@@ -75,12 +86,18 @@ pub fn squircle(width: f64, height: f64, radius: f64, smoothing: f64) -> Vec<Seg
     let last = [(d, c), (d, b + c), (d, abc)];
     let starts = [
         Pt { x: width - k.p, y: 0.0 },
-        Pt { x: width, y: height - k.p },
+        Pt {
+            x: width,
+            y: height - k.p,
+        },
         Pt { x: k.p, y: height },
         Pt { x: 0.0, y: k.p },
     ];
     let rot = |(x, y): (f64, f64), turns: usize| (0..turns).fold((x, y), |(x, y), _| (-y, x));
-    let at = |o: Pt, v: (f64, f64)| Pt { x: o.x + v.0, y: o.y + v.1 };
+    let at = |o: Pt, v: (f64, f64)| Pt {
+        x: o.x + v.0,
+        y: o.y + v.1,
+    };
 
     let mut segs = vec![Seg::MoveTo(starts[0])];
     for (turn, &start) in starts.iter().enumerate() {
@@ -155,7 +172,10 @@ mod tests {
         let half = (dx * dx + dy * dy).sqrt() / 2.0;
         let h = (r * r - half * half).max(0.0).sqrt();
         let (nx, ny) = (-dy / (2.0 * half), dx / (2.0 * half));
-        let center = Pt { x: mx + nx * h, y: my + ny * h };
+        let center = Pt {
+            x: mx + nx * h,
+            y: my + ny * h,
+        };
         let (rx, ry) = (a.x - center.x, a.y - center.y);
         (-ry, rx) // clockwise in screen coordinates (y down)
     }
@@ -175,14 +195,26 @@ mod tests {
                 _ => panic!("must start with MoveTo"),
             };
             assert!(dist(first, end_point(s.last().unwrap())) < 1e-9);
-            assert!(points(&s).iter().all(|p| p.x >= -1e-9 && p.x <= w + 1e-9 && p.y >= -1e-9 && p.y <= h + 1e-9));
+            assert!(
+                points(&s)
+                    .iter()
+                    .all(|p| p.x >= -1e-9 && p.x <= w + 1e-9 && p.y >= -1e-9 && p.y <= h + 1e-9)
+            );
         }
     }
 
     #[test]
     fn smoothing_extends_corner_to_1_6_r() {
         let s = squircle(200.0, 200.0, 10.0, 0.6);
-        assert!(dist(match s[0] { Seg::MoveTo(p) => p, _ => panic!() }, Pt { x: 184.0, y: 0.0 }) < 1e-9);
+        assert!(
+            dist(
+                match s[0] {
+                    Seg::MoveTo(p) => p,
+                    _ => panic!(),
+                },
+                Pt { x: 184.0, y: 0.0 }
+            ) < 1e-9
+        );
     }
 
     #[test]
@@ -200,7 +232,11 @@ mod tests {
 
     #[test]
     fn zero_radius_is_a_rectangle() {
-        assert!(squircle(10.0, 10.0, 0.0, 0.6).iter().all(|s| matches!(s, Seg::MoveTo(_) | Seg::LineTo(_))));
+        assert!(
+            squircle(10.0, 10.0, 0.0, 0.6)
+                .iter()
+                .all(|s| matches!(s, Seg::MoveTo(_) | Seg::LineTo(_)))
+        );
     }
 
     #[test]

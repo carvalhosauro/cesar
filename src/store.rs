@@ -56,6 +56,22 @@ impl Store {
         }
     }
 
+    /// Opens the database and loads the session. A file whose data cannot be loaded is
+    /// treated like a corrupt file: moved to `<name>.bak`, replaced by a fresh database,
+    /// and the session starts empty.
+    pub fn open_and_load(path: &Path) -> Result<(Store, Sidebar), StoreError> {
+        let store = Self::open(path)?;
+        match store.load() {
+            Ok(sidebar) => Ok((store, sidebar)),
+            Err(_) => {
+                drop(store);
+                std::fs::rename(path, backup_path(path))?;
+                let fresh = Self::open(path)?;
+                Ok((fresh, Sidebar::new()))
+            }
+        }
+    }
+
     fn open_existing(path: &Path) -> Result<Connection, StoreError> {
         let conn = Connection::open(path)?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -90,7 +106,10 @@ impl Store {
         }
         for id in s.visual_order() {
             if let Some(tab) = s.tab(id) {
-                tx.execute("INSERT INTO tab(id, url, title) VALUES (?1, ?2, ?3)", params![tab.id.0, tab.url, tab.title])?;
+                tx.execute(
+                    "INSERT INTO tab(id, url, title) VALUES (?1, ?2, ?3)",
+                    params![tab.id.0, tab.url, tab.title],
+                )?;
             }
         }
         for (ord, id) in s.pins().iter().enumerate() {
@@ -112,7 +131,10 @@ impl Store {
             tx.execute("INSERT INTO loose(tab_id, ord) VALUES (?1, ?2)", params![id.0, ord])?;
         }
         if let Some(a) = s.active() {
-            tx.execute("INSERT INTO meta(key, value) VALUES ('active', ?1)", params![a.0.to_string()])?;
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES ('active', ?1)",
+                params![a.0.to_string()],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -122,7 +144,13 @@ impl Store {
         let tabs = self
             .conn
             .prepare("SELECT id, url, title FROM tab")?
-            .query_map([], |r| Ok(Tab { id: TabId(r.get(0)?), url: r.get(1)?, title: r.get(2)? }))?
+            .query_map([], |r| {
+                Ok(Tab {
+                    id: TabId(r.get(0)?),
+                    url: r.get(1)?,
+                    title: r.get(2)?,
+                })
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         let ids = |sql: &str| -> Result<Vec<TabId>, StoreError> {
             Ok(self
@@ -137,10 +165,17 @@ impl Store {
             .conn
             .prepare("SELECT id, name, open FROM folder ORDER BY ord")?
             .query_map([], |r| {
-                Ok(Folder { id: FolderId(r.get(0)?), name: r.get(1)?, open: r.get(2)?, tabs: vec![] })
+                Ok(Folder {
+                    id: FolderId(r.get(0)?),
+                    name: r.get(1)?,
+                    open: r.get(2)?,
+                    tabs: vec![],
+                })
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        let mut stmt = self.conn.prepare("SELECT tab_id FROM folder_tab WHERE folder_id = ?1 ORDER BY ord")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT tab_id FROM folder_tab WHERE folder_id = ?1 ORDER BY ord")?;
         for f in &mut folders {
             f.tabs = stmt
                 .query_map(params![f.id.0], |r| Ok(TabId(r.get(0)?)))?
@@ -148,7 +183,9 @@ impl Store {
         }
         let active: Option<TabId> = self
             .conn
-            .query_row("SELECT value FROM meta WHERE key = 'active'", [], |r| r.get::<_, String>(0))
+            .query_row("SELECT value FROM meta WHERE key = 'active'", [], |r| {
+                r.get::<_, String>(0)
+            })
             .ok()
             .and_then(|v| v.parse().ok())
             .map(TabId);

@@ -31,6 +31,10 @@ struct Inner {
     folded: Cell<bool>,
     store: RefCell<Option<Store>>,
     save_source: RefCell<Option<gtk::glib::SourceId>>,
+    /// The toast on screen; replaced (dismissed) when a newer undoable action happens.
+    current_toast: RefCell<Option<adw::Toast>>,
+    /// A sidebar redraw is already queued for the next idle.
+    render_pending: Cell<bool>,
 }
 
 type Shared = Rc<Inner>;
@@ -39,19 +43,19 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
     load_css();
 
-    let paths = profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), DEFAULT_PROFILE)
-        .expect("default profile id is valid");
-    let store = match Store::open(&paths.db) {
-        Ok(st) => Some(st),
+    let paths = profile_paths(
+        &gtk::glib::user_data_dir(),
+        &gtk::glib::user_cache_dir(),
+        DEFAULT_PROFILE,
+    )
+    .expect("default profile id is valid");
+    let (store, restored) = match Store::open_and_load(&paths.db) {
+        Ok((st, sidebar)) => (Some(st), sidebar),
         Err(e) => {
             gtk::glib::g_warning!("cesar", "cannot open session store: {e:?}");
-            None
+            (None, Sidebar::new())
         }
     };
-    let restored = store
-        .as_ref()
-        .and_then(|st| st.load().map_err(|e| gtk::glib::g_warning!("cesar", "cannot load session: {e:?}")).ok())
-        .unwrap_or_default();
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -62,7 +66,10 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         .build();
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     stack.add_named(
-        &gtk::Label::builder().label("Ctrl+T para abrir uma aba").css_classes(["empty-page"]).build(),
+        &gtk::Label::builder()
+            .label("Ctrl+T para abrir uma aba")
+            .css_classes(["empty-page"])
+            .build(),
         Some(EMPTY_PAGE),
     );
     let frame = SquircleBin::new(CONTENT_RADIUS);
@@ -78,7 +85,13 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         let weak = weak.clone();
         let sidebar_view = SidebarView::new(move |action| {
             if let Some(inner) = weak.upgrade() {
-                handle(&inner, action);
+                // Run after the click finishes: re-rendering destroys the clicked button.
+                let weak = Rc::downgrade(&inner);
+                gtk::glib::idle_add_local_once(move || {
+                    if let Some(inner) = weak.upgrade() {
+                        handle(&inner, action);
+                    }
+                });
             }
         });
         Inner {
@@ -91,6 +104,8 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             folded: Cell::new(false),
             store: RefCell::new(store),
             save_source: RefCell::new(None),
+            current_toast: RefCell::new(None),
+            render_pending: Cell::new(false),
         }
     });
 
@@ -142,7 +157,11 @@ fn install_shortcuts(inner: &Shared) {
     bind("<Control>l", || SidebarAction::OpenAddress);
     bind("<Control>s", || SidebarAction::ToggleFold);
     // Actions that need the active tab are resolved in `handle_active`.
-    for (accel, which) in [("<Control>w", ActiveOp::Close), ("<Control>d", ActiveOp::TogglePin), ("<Control><Shift>t", ActiveOp::Undo)] {
+    for (accel, which) in [
+        ("<Control>w", ActiveOp::Close),
+        ("<Control>d", ActiveOp::TogglePin),
+        ("<Control><Shift>t", ActiveOp::Undo),
+    ] {
         let weak = Rc::downgrade(inner);
         controller.add_shortcut(gtk::Shortcut::new(
             gtk::ShortcutTrigger::parse_string(accel),
@@ -169,12 +188,21 @@ fn handle_active(inner: &Shared, op: ActiveOp) {
         undo(inner);
         return;
     }
-    let Some(id) = inner.sidebar.borrow().active() else { return };
+    let Some(id) = inner.sidebar.borrow().active() else {
+        return;
+    };
     match op {
         ActiveOp::Close => handle(inner, SidebarAction::Close(id)),
         ActiveOp::TogglePin => {
             let pinned = inner.sidebar.borrow().pins().contains(&id);
-            handle(inner, if pinned { SidebarAction::Unpin(id) } else { SidebarAction::Pin(id) });
+            handle(
+                inner,
+                if pinned {
+                    SidebarAction::Unpin(id)
+                } else {
+                    SidebarAction::Pin(id)
+                },
+            );
         }
         ActiveOp::Undo => {}
     }
@@ -211,7 +239,14 @@ fn handle(inner: &Shared, action: SidebarAction) {
                 drop_view(inner, id);
             }
             if n > 0 {
-                toast(inner, &if n == 1 { "1 aba arquivada".to_string() } else { format!("{n} abas arquivadas") });
+                toast(
+                    inner,
+                    &if n == 1 {
+                        "1 aba arquivada".to_string()
+                    } else {
+                        format!("{n} abas arquivadas")
+                    },
+                );
             }
         }
         SidebarAction::NewTab => {
@@ -230,7 +265,9 @@ fn handle(inner: &Shared, action: SidebarAction) {
             let weak = Rc::downgrade(inner);
             ask_address(&inner.window, &current, move |text| {
                 let Some(inner) = weak.upgrade() else { return };
-                let Some(url) = normalize_input(&text, SearchEngine::DuckDuckGo) else { return };
+                let Some(url) = normalize_input(&text, SearchEngine::DuckDuckGo) else {
+                    return;
+                };
                 let active = inner.sidebar.borrow().active();
                 match active {
                     Some(id) => {
@@ -268,15 +305,28 @@ fn undo(inner: &Shared) {
     }
 }
 
+/// Shows a toast for the action just taken. Its *Desfazer* undoes only that action,
+/// and any older toast is dismissed (its action can no longer be undone).
 fn toast(inner: &Shared, text: &str) {
-    let t = adw::Toast::builder().title(text).button_label("Desfazer").timeout(TOAST_SECONDS).build();
+    if let Some(old) = inner.current_toast.take() {
+        old.dismiss();
+    }
+    let token = inner.sidebar.borrow().undo_token();
+    let t = adw::Toast::builder()
+        .title(text)
+        .button_label("Desfazer")
+        .timeout(TOAST_SECONDS)
+        .build();
     let weak = Rc::downgrade(inner);
     t.connect_button_clicked(move |_| {
-        if let Some(inner) = weak.upgrade() {
-            undo(&inner);
+        if let Some(inner) = weak.upgrade()
+            && inner.sidebar.borrow_mut().undo_if(token)
+        {
+            refresh(&inner);
         }
     });
-    inner.toasts.add_toast(t);
+    inner.toasts.add_toast(t.clone());
+    inner.current_toast.replace(Some(t));
 }
 
 fn drop_view(inner: &Shared, id: TabId) {
@@ -286,7 +336,10 @@ fn drop_view(inner: &Shared, id: TabId) {
 }
 
 fn active_view(inner: &Shared) -> Option<webkit6::WebView> {
-    inner.stack.visible_child().and_then(|w| w.downcast::<webkit6::WebView>().ok())
+    inner
+        .stack
+        .visible_child()
+        .and_then(|w| w.downcast::<webkit6::WebView>().ok())
 }
 
 fn active_url(inner: &Shared) -> Option<String> {
@@ -321,10 +374,10 @@ fn save_now(inner: &Shared) {
     if let Some(id) = inner.save_source.take() {
         id.remove();
     }
-    if let Some(store) = inner.store.borrow_mut().as_mut() {
-        if let Err(e) = store.save(&inner.sidebar.borrow()) {
-            gtk::glib::g_warning!("cesar", "cannot save session: {e:?}");
-        }
+    if let Some(store) = inner.store.borrow_mut().as_mut()
+        && let Err(e) = store.save(&inner.sidebar.borrow())
+    {
+        gtk::glib::g_warning!("cesar", "cannot save session: {e:?}");
     }
 }
 
@@ -350,24 +403,43 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
     let weak = Rc::downgrade(inner);
     view.connect_title_notify(move |v| {
         if let Some(inner) = weak.upgrade() {
-            inner.sidebar.borrow_mut().set_title(id, &v.title().unwrap_or_default());
-            render_sidebar(&inner);
-            schedule_save(&inner);
+            let changed = inner.sidebar.borrow_mut().set_title(id, &v.title().unwrap_or_default());
+            if changed {
+                request_render(&inner);
+                schedule_save(&inner);
+            }
         }
     });
     let weak = Rc::downgrade(inner);
     view.connect_uri_notify(move |v| {
         if let Some(inner) = weak.upgrade() {
-            if let Some(uri) = v.uri() {
-                inner.sidebar.borrow_mut().set_url(id, &uri);
+            let changed = v.uri().is_some_and(|uri| inner.sidebar.borrow_mut().set_url(id, &uri));
+            if changed {
+                request_render(&inner);
+                schedule_save(&inner);
             }
-            render_sidebar(&inner);
-            schedule_save(&inner);
         }
     });
     let weak = Rc::downgrade(inner);
-    view.connect_load_changed(move |_, _| {
+    view.connect_load_changed(move |v, _| {
+        // Only the active tab's back/forward state is shown.
+        if let Some(inner) = weak.upgrade()
+            && active_view(&inner).as_ref() == Some(v)
+        {
+            request_render(&inner);
+        }
+    });
+}
+
+/// Coalesces page-driven updates (title, URL, load state) into one redraw per idle.
+fn request_render(inner: &Shared) {
+    if inner.render_pending.replace(true) {
+        return;
+    }
+    let weak = Rc::downgrade(inner);
+    gtk::glib::idle_add_local_once(move || {
         if let Some(inner) = weak.upgrade() {
+            inner.render_pending.set(false);
             render_sidebar(&inner);
         }
     });
@@ -384,7 +456,13 @@ fn render_sidebar(inner: &Shared) {
             can_back: v.can_go_back(),
             can_forward: v.can_go_forward(),
         },
-        None => NavState { host: String::new(), can_back: false, can_forward: false },
+        None => NavState {
+            host: String::new(),
+            can_back: false,
+            can_forward: false,
+        },
     };
-    inner.sidebar_view.render(&inner.sidebar.borrow(), inner.folded.get(), &nav);
+    inner
+        .sidebar_view
+        .render(&inner.sidebar.borrow(), inner.folded.get(), &nav);
 }

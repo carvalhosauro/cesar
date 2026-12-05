@@ -38,11 +38,23 @@ mod tests {
 
     #[test]
     fn display_title_falls_back_to_host() {
-        let t = Tab { id: TabId(1), url: "https://github.com/x".into(), title: "   ".into() };
+        let t = Tab {
+            id: TabId(1),
+            url: "https://github.com/x".into(),
+            title: "   ".into(),
+        };
         assert_eq!(t.display_title(), "github.com");
-        let t = Tab { id: TabId(1), url: "about:blank".into(), title: "".into() };
+        let t = Tab {
+            id: TabId(1),
+            url: "about:blank".into(),
+            title: "".into(),
+        };
         assert_eq!(t.display_title(), "about:blank");
-        let t = Tab { id: TabId(1), url: "u".into(), title: "a".repeat(200) };
+        let t = Tab {
+            id: TabId(1),
+            url: "u".into(),
+            title: "a".repeat(200),
+        };
         assert_eq!(t.display_title().chars().count(), 80);
         assert!(t.display_title().ends_with('…'));
     }
