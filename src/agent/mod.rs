@@ -3,5 +3,6 @@
 
 pub mod auth;
 pub mod base64;
+pub mod mcp;
 pub mod protocol;
 pub mod tools;
