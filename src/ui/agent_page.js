@@ -25,6 +25,61 @@
       }
       return el;
     };
+
+    // Virtual cursor: shows the user where the agent is about to act. Lives in a
+    // shadow root so page styles can't touch it, and never takes pointer events.
+    const CURSOR_ID = "cesar-agent-cursor";
+    const MOVE_MS = 380;
+    const cursorHost = () => {
+      let host = document.getElementById(CURSOR_ID);
+      if (host) return host;
+      host = document.createElement("div");
+      host.id = CURSOR_ID;
+      host.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;";
+      const root = host.attachShadow({ mode: "open" });
+      root.innerHTML = `<style>
+        .c{position:fixed;left:0;top:0;transition:transform ${MOVE_MS}ms cubic-bezier(.2,.8,.2,1);will-change:transform;filter:drop-shadow(0 2px 4px rgba(0,0,0,.45))}
+        .tag{position:absolute;left:18px;top:18px;background:#A970FF;color:#fff;font:600 11px/1 system-ui,sans-serif;padding:4px 7px;border-radius:9px;white-space:nowrap}
+        .ring{position:fixed;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid #A970FF;opacity:0}
+        .ring.on{animation:p 480ms ease-out}
+        @keyframes p{from{transform:var(--at) scale(.4);opacity:.95}to{transform:var(--at) scale(1.9);opacity:0}}
+      </style>
+      <div class="ring"></div>
+      <div class="c"><svg width="22" height="22" viewBox="0 0 22 22"><path d="M3 2 L3 18 L7.5 13.8 L10.6 20.5 L13.4 19.2 L10.4 12.7 L16.5 12.4 Z" fill="#A970FF" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg><span class="tag">Claude</span></div>`;
+      document.documentElement.appendChild(host);
+      const c = root.querySelector(".c");
+      c.style.transform = `translate(${innerWidth / 2}px, ${innerHeight / 2}px)`;
+      host.dataset.x = innerWidth / 2;
+      host.dataset.y = innerHeight / 2;
+      return host;
+    };
+    const point = (r) => {
+      const el = get(r);
+      el.scrollIntoView({ block: "center", inline: "center" });
+      const rect = el.getBoundingClientRect();
+      const x = Math.round(rect.x + Math.min(rect.width / 2, 40));
+      const y = Math.round(rect.y + rect.height / 2);
+      const host = cursorHost();
+      host.shadowRoot.querySelector(".c").style.transform = `translate(${x}px, ${y}px)`;
+      host.dataset.x = x;
+      host.dataset.y = y;
+      return { ok: true, waitMs: MOVE_MS };
+    };
+    const cursorVisible = (on) => {
+      const host = document.getElementById(CURSOR_ID);
+      if (host) host.style.visibility = on ? "visible" : "hidden";
+      return { ok: true };
+    };
+    const pulse = () => {
+      const host = document.getElementById(CURSOR_ID);
+      if (!host) return;
+      const ring = host.shadowRoot.querySelector(".ring");
+      ring.style.setProperty("--at", `translate(${host.dataset.x}px, ${host.dataset.y}px)`);
+      ring.classList.remove("on");
+      void ring.offsetWidth; // restart the animation
+      ring.classList.add("on");
+    };
+
     const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
     const short = (s) => {
       s = clean(s);
@@ -110,6 +165,7 @@
       const walk = (node, depth) => {
         for (const el of node.children) {
           if (count >= MAX_ELEMENTS) { truncated = true; return; }
+          if (el.id === CURSOR_ID) continue;
           if (!visible(el) && el.tagName !== "DETAILS") continue;
           const r = role(el);
           const keep = isInteractive(el, r) ||
@@ -155,6 +211,7 @@
       el.scrollIntoView({ block: "center", inline: "center" });
       const form = submittingForm(el);
       if (form && !force) return confirmFor(form);
+      pulse();
       const rect = el.getBoundingClientRect();
       const opts = { bubbles: true, cancelable: true, composed: true, clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2, button: 0 };
       el.dispatchEvent(new PointerEvent("pointerdown", opts));
@@ -182,6 +239,7 @@
       const el = get(r);
       el.scrollIntoView({ block: "center" });
       if (el.focus) el.focus();
+      pulse();
       setValue(el, text);
       if (!doSubmit) return { ok: true };
       const form = el.form || el.closest("form");
@@ -223,6 +281,6 @@
 
     const text = () => (document.body ? document.body.innerText : "").slice(0, MAX_TEXT);
 
-    return { snapshot, text, click, type: typeText, key, scroll };
+    return { snapshot, text, click, type: typeText, key, scroll, point, cursorVisible };
   })();
 }

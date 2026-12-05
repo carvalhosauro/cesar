@@ -1987,27 +1987,19 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
             })
         }),
         Call::Screenshot { tab } => with_page(&inner, tab, done, |_, view, done| {
-            view.snapshot(
-                webkit6::SnapshotRegion::Visible,
-                webkit6::SnapshotOptions::NONE,
-                None::<&gtk::gio::Cancellable>,
-                move |r| {
-                    done(match r {
-                        Ok(texture) => Reply::Ok(vec![Content::Image {
-                            png_base64: crate::agent::base64::encode(&texture.save_to_png_bytes()),
-                        }]),
-                        Err(e) => Reply::Err(format!("screenshot falhou: {e}")),
-                    })
-                },
-            )
+            // The virtual cursor stays out of the agent's picture.
+            let v = view.clone();
+            page_call(&view, "__cesar.cursorVisible(false)", move |_| screenshot(v, done));
         }),
         Call::Click { tab, r#ref } => with_page(&inner, tab, done, move |inner, view, done| {
-            act(
-                inner,
-                view,
-                done,
-                move |force| format!("__cesar.click({ref}, {force})", ref = r#ref),
-            )
+            point_then(inner, view, Some(r#ref), done, move |inner, view, done| {
+                act(
+                    inner,
+                    view,
+                    done,
+                    move |force| format!("__cesar.click({ref}, {force})", ref = r#ref),
+                )
+            })
         }),
         Call::Type {
             tab,
@@ -2016,12 +2008,14 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
             submit,
         } => with_page(&inner, tab, done, move |inner, view, done| {
             let text = serde_json::to_string(&text).expect("string");
-            act(
-                inner,
-                view,
-                done,
-                move |force| format!("__cesar.type({ref}, {text}, {submit}, {force})", ref = r#ref),
-            )
+            point_then(inner, view, Some(r#ref), done, move |inner, view, done| {
+                act(
+                    inner,
+                    view,
+                    done,
+                    move |force| format!("__cesar.type({ref}, {text}, {submit}, {force})", ref = r#ref),
+                )
+            })
         }),
         Call::PressKey { tab, key } => with_page(&inner, tab, done, move |inner, view, done| {
             let key = serde_json::to_string(&key).expect("string");
@@ -2328,4 +2322,48 @@ fn log_requests(inner: &Shared, id: TabId, view: &webkit6::WebView) {
         resource.connect_finished(move |r| f(r, None));
         resource.connect_failed(move |r, err| fill(r, Some(err.message().to_string())));
     });
+}
+
+/// Glides the virtual cursor to `r#ref` (when given), waits for it to arrive, then runs
+/// `then` — so the user sees where the agent acts before it happens.
+fn point_then(
+    inner: &Shared,
+    view: webkit6::WebView,
+    r#ref: Option<u32>,
+    done: Done,
+    then: impl FnOnce(&Shared, webkit6::WebView, Done) + 'static,
+) {
+    let Some(r) = r#ref else { return then(inner, view, done) };
+    let weak = Rc::downgrade(inner);
+    let v = view.clone();
+    page_call(&view, &format!("__cesar.point({r})"), move |res| {
+        let wait = match res {
+            Ok(value) => value.get("waitMs").and_then(|w| w.as_u64()).unwrap_or(0),
+            Err(e) => return done(Reply::Err(e)),
+        };
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(wait + 40), move || {
+            if let Some(inner) = weak.upgrade() {
+                then(&inner, v, done);
+            }
+        });
+    });
+}
+
+/// PNG of the visible page, then the virtual cursor is shown again.
+fn screenshot(view: webkit6::WebView, done: Done) {
+    let v = view.clone();
+    view.snapshot(
+        webkit6::SnapshotRegion::Visible,
+        webkit6::SnapshotOptions::NONE,
+        None::<&gtk::gio::Cancellable>,
+        move |r| {
+            page_call(&v, "__cesar.cursorVisible(true)", |_| {});
+            done(match r {
+                Ok(texture) => Reply::Ok(vec![Content::Image {
+                    png_base64: crate::agent::base64::encode(&texture.save_to_png_bytes()),
+                }]),
+                Err(e) => Reply::Err(format!("screenshot falhou: {e}")),
+            })
+        },
+    );
 }
