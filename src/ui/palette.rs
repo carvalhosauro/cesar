@@ -117,11 +117,26 @@ glib::wrapper! {
 }
 
 impl AnimBin {
-    fn new(child: &impl IsA<gtk::Widget>) -> Self {
+    pub fn new(child: &impl IsA<gtk::Widget>) -> Self {
         let obj: Self = glib::Object::new();
         child.as_ref().set_parent(&obj);
         obj.imp().child.replace(Some(child.as_ref().clone()));
         obj
+    }
+
+    pub fn progress(&self) -> f64 {
+        self.imp().progress.get()
+    }
+
+    /// 0 = collapsed at the trigger, 1 = fully open.
+    pub fn set_progress(&self, p: f64) {
+        self.imp().progress.set(p);
+        self.queue_draw();
+    }
+
+    /// Offset from the card's center to the trigger's center, in card coordinates.
+    pub fn set_from(&self, offset: (f64, f64)) {
+        self.imp().from.set(offset);
     }
 }
 

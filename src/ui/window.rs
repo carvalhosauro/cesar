@@ -10,6 +10,7 @@ use webkit6::prelude::*;
 use super::history_panel::HistoryPanel;
 use super::metrics::*;
 use super::palette::{Palette, PaletteItem, PaletteMode, PalettePick};
+use super::profile_menu::{ProfileMenu, ProfilePick};
 use super::sidebar_view::{Icons, MenuTarget, NavState, SidebarAction, SidebarView};
 use super::squircle_bin::SquircleBin;
 use crate::engine::Engine;
@@ -107,6 +108,8 @@ struct Inner {
     /// CSS carrying the profile colour (load bar).
     accent_css: gtk::CssProvider,
     history_panel: HistoryPanel,
+    /// Profile switcher above the sidebar footer.
+    profile_menu: ProfileMenu,
     /// The open right-click menu, parented to the sidebar.
     menu: RefCell<Option<gtk::PopoverMenu>>,
     /// When each loaded tab was last shown (for putting idle tabs to sleep).
@@ -204,6 +207,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
                 }
             },
         );
+        let pm = weak.clone();
         let weak = weak.clone();
         let sidebar_view = SidebarView::new(move |action| {
             if let Some(inner) = weak.upgrade() {
@@ -216,7 +220,13 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
                 });
             }
         });
+        let profile_menu = ProfileMenu::new(&sidebar_view.profile_anchor(), move |pick| {
+            if let Some(i) = pm.upgrade() {
+                profile_pick(&i, pick);
+            }
+        });
         Inner {
+            profile_menu,
             window: window.clone(),
             toasts: adw::ToastOverlay::new(),
             stack: stack.clone(),
@@ -553,6 +563,11 @@ fn handle(inner: &Shared, action: SidebarAction) {
         }
         SidebarAction::ToggleFold => {
             toggle_fold(inner);
+            return;
+        }
+        SidebarAction::ProfileMenu => {
+            let current = inner.profile.borrow().id.clone();
+            inner.profile_menu.open(&inner.profiles.borrow(), &current);
             return;
         }
     }
@@ -1205,7 +1220,22 @@ fn switch_profile(inner: &Shared, id: &str) {
 }
 
 /// Paints the profile colour on the sidebar accents and the load bar.
+fn profile_pick(inner: &Shared, pick: ProfilePick) {
+    match pick {
+        ProfilePick::Switch(id) => {
+            if id != inner.profile.borrow().id {
+                switch_profile(inner, &id);
+            }
+        }
+        // Profile form (Task 5) and incognito window (Task 6).
+        ProfilePick::Create(_) | ProfilePick::Edit(_) | ProfilePick::Incognito => {
+            toast_plain(inner, "Em breve");
+        }
+    }
+}
+
 fn apply_accent(inner: &Shared) {
+    inner.sidebar_view.set_profile_name(&inner.profile.borrow().name);
     let color = inner.profile.borrow().color.clone();
     if let Ok(rgba) = gtk::gdk::RGBA::parse(&color) {
         inner.sidebar_view.set_accent(rgba);

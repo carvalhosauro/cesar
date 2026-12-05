@@ -14,6 +14,14 @@ pub enum SearchEngine {
 }
 
 impl SearchEngine {
+    pub fn label(self) -> &'static str {
+        match self {
+            SearchEngine::DuckDuckGo => "DuckDuckGo",
+            SearchEngine::Google => "Google",
+            SearchEngine::Kagi => "Kagi",
+        }
+    }
+
     pub fn search_url(self, query: &str) -> String {
         let q: String = byte_serialize(query.as_bytes()).collect();
         match self {

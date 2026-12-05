@@ -28,6 +28,16 @@ pub enum BlockLevel {
     Off,
 }
 
+impl BlockLevel {
+    pub fn label(self) -> &'static str {
+        match self {
+            BlockLevel::Standard => "Padrão",
+            BlockLevel::Strict => "Rígido",
+            BlockLevel::Off => "Desligado",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Profile {
     pub id: String,

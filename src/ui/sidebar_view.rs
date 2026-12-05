@@ -38,6 +38,8 @@ pub enum SidebarAction {
     Back,
     Forward,
     ToggleFold,
+    /// Footer button: open the profile switcher.
+    ProfileMenu,
 }
 
 /// Navigation info for the active tab, shown in the top bar and address row.
@@ -73,6 +75,11 @@ pub struct SidebarView {
     on_action: OnAction,
     /// Profile colour for active pin ring, drop indicator and the profile dot.
     accent: std::cell::Cell<gdk::RGBA>,
+    /// Footer profile button: dot, name and ↑ (folded: only the dot).
+    profile_button: gtk::Button,
+    profile_dot: SquircleBin,
+    profile_name: gtk::Label,
+    profile_arrow: gtk::Image,
     /// While the fold animation runs, `render` must not reset the width.
     animating: std::cell::Cell<bool>,
 }
@@ -206,6 +213,39 @@ impl SidebarView {
             .build();
         root.append(&body);
 
+        let profile_dot = SquircleBin::new(5.0);
+        profile_dot.set_size_request(10, 10);
+        profile_dot.set_valign(gtk::Align::Center);
+        profile_dot.set_background(Some(accent()));
+        let profile_name = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .max_width_chars(1)
+            .css_classes(["profile-name"])
+            .build();
+        let profile_arrow = gtk::Image::from_icon_name("pan-up-symbolic");
+        profile_arrow.add_css_class("chevron");
+        let footer_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .margin_start(10)
+            .margin_end(10)
+            .build();
+        footer_row.append(&profile_dot);
+        footer_row.append(&profile_name);
+        footer_row.append(&profile_arrow);
+        let profile_button = gtk::Button::builder()
+            .child(&footer_row)
+            .css_classes(["flat"])
+            .height_request(34)
+            .tooltip_text("Perfis")
+            .build();
+        emit(&on_action, &profile_button, || SidebarAction::ProfileMenu);
+        let footer = hover_bin(ROW_RADIUS, None);
+        footer.set_child(Some(&profile_button));
+        root.append(&footer);
+
         let clip = WidthClip::new(&root);
         clip.set_width_request(SIDEBAR_WIDTH);
         SidebarView {
@@ -224,6 +264,10 @@ impl SidebarView {
             on_action,
             animating: std::cell::Cell::new(false),
             accent: std::cell::Cell::new(accent()),
+            profile_button,
+            profile_dot,
+            profile_name,
+            profile_arrow,
         }
     }
 
@@ -339,6 +383,17 @@ impl SidebarView {
 
     pub fn set_accent(&self, color: gdk::RGBA) {
         self.accent.set(color);
+        self.profile_dot.set_background(Some(color));
+    }
+
+    pub fn set_profile_name(&self, name: &str) {
+        self.profile_name.set_label(name);
+        self.profile_button.set_tooltip_text(Some(&format!("Perfil: {name}")));
+    }
+
+    /// The footer button the profile menu (and form) grow from.
+    pub fn profile_anchor(&self) -> gtk::Widget {
+        self.profile_button.clone().upcast()
     }
 
     pub fn accent(&self) -> gdk::RGBA {
@@ -362,6 +417,8 @@ impl SidebarView {
             self.root.remove_css_class("folded");
         }
         self.nav_buttons.set_visible(!folded);
+        self.profile_name.set_visible(!folded);
+        self.profile_arrow.set_visible(!folded);
         // Folded, only the window controls stay in the top row; the spacer would add
         // box spacing and push the row past the 64 px sidebar.
         self.top_spacer.set_visible(!folded);
