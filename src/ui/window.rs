@@ -88,6 +88,15 @@ struct Inner {
     agent_bar: Option<AgentBar>,
     /// Agent calls received so far (the newest keeps the sidebar's working mark).
     agent_calls: Cell<u64>,
+    /// Tabs the agent opened or acted on: the purple frame and strip show only while
+    /// the user is looking at one of them.
+    agent_tabs: RefCell<std::collections::HashSet<TabId>>,
+    /// The agent's own "current tab" (the user may be looking at another one).
+    agent_current: Cell<Option<TabId>>,
+    /// The page frame (agent window: purple border on agent tabs).
+    frame: SquircleBin,
+    /// Invisible, full-size layer for pages the agent uses off-screen.
+    backstage: gtk::Overlay,
     /// Agent window only: recent requests per tab (`network` tool), each with a sequence
     /// number so the response can fill in its status later.
     net_log: RefCell<std::collections::HashMap<TabId, std::collections::VecDeque<(u64, serde_json::Value)>>>,
@@ -246,6 +255,15 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
         .can_target(false)
         .build();
     let page_area = gtk::Overlay::builder().child(&stack).build();
+    // Backstage: pages the agent works on while the user looks at another tab. They
+    // need a real size to lay out and render (screenshots), but stay invisible and
+    // never take input.
+    let backstage = gtk::Overlay::builder()
+        .child(&gtk::Box::builder().hexpand(true).vexpand(true).build())
+        .opacity(0.0)
+        .can_target(false)
+        .build();
+    page_area.add_overlay(&backstage);
     page_area.add_overlay(&load_bar);
     let agent_bar = agent.then(AgentBar::new);
     if let Some(bar) = &agent_bar {
@@ -255,10 +273,7 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
     let frame = SquircleBin::new(CONTENT_RADIUS);
     frame.set_child(Some(&page_area));
     frame.set_background(Some(gtk::gdk::RGBA::new(0.086, 0.086, 0.094, 1.0)));
-    if agent {
-        // The agent's window is unmistakable: purple frame around the page.
-        frame.set_border(gtk::gdk::RGBA::parse(AGENT_PURPLE).ok().map(|c| (c, 2.0)));
-    }
+
     frame.set_fallback_rounded(std::env::var("CESAR_ROUNDED_CLIP").is_ok_and(|v| v == "1"));
     frame.set_margin_top(CONTENT_MARGIN);
     frame.set_margin_bottom(CONTENT_MARGIN);
@@ -339,6 +354,10 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
             kind,
             agent_bar: agent_bar.clone(),
             agent_calls: Cell::new(0),
+            agent_tabs: RefCell::new(std::collections::HashSet::new()),
+            agent_current: Cell::new(None),
+            frame: frame.clone(),
+            backstage: backstage.clone(),
             net_log: RefCell::new(std::collections::HashMap::new()),
             generation: Cell::new(0),
             profile_menu,
@@ -387,6 +406,7 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
     } else if agent {
         inner.sidebar_view.hide_profile_switcher();
         guard_agent_downloads(&inner);
+        watch_agent_questions(app, &inner);
         AGENT_WINDOW.with(|w| w.replace(Rc::downgrade(&inner)));
     } else if let Some(display) = gtk::gdk::Display::default() {
         // Display-wide provider: only the normal window paints the profile colour.
@@ -1280,7 +1300,16 @@ fn toast(inner: &Shared, text: &str) {
 
 fn drop_view(inner: &Shared, id: TabId) {
     if let Some(view) = inner.engine.borrow_mut().drop_view(id) {
-        inner.stack.remove(&view);
+        unparent_view(inner, &view);
+    }
+}
+
+/// Takes a page out of the stack or the backstage, wherever it is.
+fn unparent_view(inner: &Shared, view: &webkit6::WebView) {
+    match view.parent() {
+        Some(p) if p == *inner.stack.upcast_ref::<gtk::Widget>() => inner.stack.remove(view),
+        Some(p) if p == *inner.backstage.upcast_ref::<gtk::Widget>() => inner.backstage.remove_overlay(view),
+        _ => {}
     }
 }
 
@@ -1336,6 +1365,7 @@ fn show_active(inner: &Shared) {
         s.active().and_then(|id| s.tab(id).map(|t| (id, t.url.clone())))
     };
     let Some((id, url)) = target else {
+        update_agent_chrome(inner);
         inner.stack.set_visible_child_name(EMPTY_PAGE);
         inner.load_bar.set_visible(false);
         return;
@@ -1343,12 +1373,16 @@ fn show_active(inner: &Shared) {
     let fresh = !inner.engine.borrow().has_view(id);
     let view = inner.engine.borrow_mut().show(id, &url);
     if fresh {
-        inner.stack.add_named(&view, Some(&format!("tab-{}", id.0)));
         connect_view(inner, id, &view);
         apply_site_zoom(inner, &view, &url);
     }
+    if view.parent().as_ref() != Some(inner.stack.upcast_ref::<gtk::Widget>()) {
+        unparent_view(inner, &view); // back from the backstage
+        inner.stack.add_named(&view, Some(&format!("tab-{}", id.0)));
+    }
     inner.stack.set_visible_child(&view);
     update_load_bar(inner);
+    update_agent_chrome(inner);
     inner.last_used.borrow_mut().insert(id, std::time::Instant::now());
     sleep_idle_tabs(inner);
 }
@@ -1896,6 +1930,8 @@ fn agent_window(app: &adw::Application) -> Shared {
         return inner;
     }
     let window = build(app, WindowKind::Agent, None);
+    // Never steal focus from what the user is doing: it waits in the taskbar.
+    window.minimize();
     window.present();
     AGENT_WINDOW
         .with(|w| w.borrow().upgrade())
@@ -1910,8 +1946,11 @@ fn agent_tab(inner: &Shared, tab: Option<u64>) -> Result<TabId, String> {
             .tab(TabId(n))
             .map(|t| t.id)
             .ok_or_else(|| format!("Aba {n} não existe na janela do agente")),
-        None => s
-            .active()
+        None => inner
+            .agent_current
+            .get()
+            .filter(|id| s.tab(*id).is_some())
+            .or_else(|| s.active())
             .ok_or_else(|| "A janela do agente não tem aba aberta; use tab_open".to_string()),
     }
 }
@@ -1944,7 +1983,15 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
                 .as_deref()
                 .and_then(|u| crate::url_input::normalize_input(u, engine))
                 .unwrap_or_else(|| "about:blank".into());
-            let id = inner.sidebar.borrow_mut().new_tab(&target);
+            // In the background: the user's visible tab stays as it is.
+            let empty = inner.sidebar.borrow().active().is_none();
+            let id = if empty {
+                inner.sidebar.borrow_mut().new_tab(&target)
+            } else {
+                let id = inner.sidebar.borrow_mut().open_in_background(&target);
+                inner.sidebar_view.mark_arriving(id);
+                id
+            };
             refresh(&inner);
             wait_load(&inner, id, done);
         }
@@ -2077,13 +2124,43 @@ fn agent_view(inner: &Shared, id: TabId) -> Option<webkit6::WebView> {
         inner.sidebar_view.set_working(Some(id));
         request_render(inner);
     }
-    if inner.sidebar.borrow().active() != Some(id) {
-        inner.sidebar.borrow_mut().activate(id);
-        refresh(inner);
-    } else if !inner.engine.borrow().has_view(id) {
-        refresh(inner);
+    inner.agent_current.set(Some(id));
+    if inner.agent_tabs.borrow_mut().insert(id) {
+        update_agent_chrome(inner);
     }
-    inner.engine.borrow().view(id).cloned()
+    // Load the page without showing it: the user's visible tab is left alone.
+    let url = inner.sidebar.borrow().tab(id)?.url.clone();
+    let fresh = !inner.engine.borrow().has_view(id);
+    let view = inner.engine.borrow_mut().show(id, &url);
+    if fresh {
+        connect_view(inner, id, &view);
+        apply_site_zoom(inner, &view, &url);
+    }
+    let visible = inner.sidebar.borrow().active() == Some(id);
+    let in_backstage = view.parent().as_ref() == Some(inner.backstage.upcast_ref::<gtk::Widget>());
+    if !visible && !in_backstage {
+        unparent_view(inner, &view);
+        inner.backstage.add_overlay(&view);
+    } else if visible && view.parent().is_none() {
+        inner.stack.add_named(&view, Some(&format!("tab-{}", id.0)));
+    }
+    // Counts as used, so the sleep policy keeps the agent's tab awake.
+    inner.last_used.borrow_mut().insert(id, std::time::Instant::now());
+    Some(view)
+}
+
+/// Agent window: purple frame + strip only while the user looks at an agent tab (or
+/// when the agent is waiting for an answer).
+fn update_agent_chrome(inner: &Shared) {
+    let Some(bar) = &inner.agent_bar else { return };
+    let active = inner.sidebar.borrow().active();
+    let on_agent_tab = active.is_some_and(|id| inner.agent_tabs.borrow().contains(&id));
+    inner.frame.set_border(
+        on_agent_tab
+            .then(|| gtk::gdk::RGBA::parse(AGENT_PURPLE).ok().map(|c| (c, 2.0)))
+            .flatten(),
+    );
+    bar.widget().set_reveal_child(on_agent_tab || bar.has_question());
 }
 
 fn page_summary(id: TabId, view: &webkit6::WebView) -> String {
@@ -2397,4 +2474,44 @@ fn working_until_done(inner: &Shared, done: Done) -> Done {
             }
         });
     })
+}
+
+const AGENT_NOTIFICATION_ID: &str = "agent-question";
+
+/// A question from the agent must reach the user wherever they are: the strip shows
+/// even off the agent's tabs, and a desktop notification opens the agent window.
+fn watch_agent_questions(app: &adw::Application, inner: &Shared) {
+    if app.lookup_action("show-agent").is_none() {
+        let action = gtk::gio::SimpleAction::new("show-agent", None);
+        action.connect_activate(|_, _| {
+            if let Some(inner) = AGENT_WINDOW.with(|w| w.borrow().upgrade()) {
+                if let Some(id) = inner.agent_current.get() {
+                    inner.sidebar.borrow_mut().activate(id);
+                    refresh(&inner);
+                }
+                inner.window.present();
+            }
+        });
+        app.add_action(&action);
+    }
+    let Some(bar) = inner.agent_bar.clone() else { return };
+    let weak = Rc::downgrade(inner);
+    let app = app.downgrade();
+    bar.connect_question_changed(move || {
+        let (Some(inner), Some(app)) = (weak.upgrade(), app.upgrade()) else {
+            return;
+        };
+        update_agent_chrome(&inner);
+        match inner.agent_bar.as_ref().and_then(AgentBar::question_text) {
+            Some(text) => {
+                let n = gtk::gio::Notification::new("Claude precisa da sua permissão");
+                n.set_body(Some(&text));
+                n.set_priority(gtk::gio::NotificationPriority::High);
+                n.set_default_action("app.show-agent");
+                n.add_button("Ver no Cesar", "app.show-agent");
+                app.send_notification(Some(AGENT_NOTIFICATION_ID), &n);
+            }
+            None => app.withdraw_notification(AGENT_NOTIFICATION_ID),
+        }
+    });
 }

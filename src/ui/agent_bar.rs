@@ -19,6 +19,7 @@ struct State {
     /// Id of the open question (timeouts only close their own).
     question: Cell<u64>,
     on_stop: RefCell<Vec<Box<dyn Fn()>>>,
+    on_question: RefCell<Vec<Box<dyn Fn()>>>,
 }
 
 #[derive(Clone)]
@@ -65,7 +66,7 @@ impl AgentBar {
             .halign(gtk::Align::Center)
             .valign(gtk::Align::Start)
             .margin_top(10)
-            .reveal_child(true)
+            .reveal_child(false)
             .build();
         let bar = AgentBar {
             root,
@@ -77,6 +78,7 @@ impl AgentBar {
                 pending: RefCell::new(None),
                 question: Cell::new(0),
                 on_stop: RefCell::new(Vec::new()),
+                on_question: RefCell::new(Vec::new()),
             }),
         };
         let b = bar.clone();
@@ -97,6 +99,26 @@ impl AgentBar {
 
     pub fn widget(&self) -> &gtk::Revealer {
         &self.root
+    }
+
+    /// Text of the open question, if any.
+    pub fn question_text(&self) -> Option<String> {
+        self.has_question().then(|| self.label.text().to_string())
+    }
+
+    pub fn has_question(&self) -> bool {
+        self.state.pending.borrow().is_some()
+    }
+
+    /// Runs whenever a question opens or closes (the window shows/hides the strip).
+    pub fn connect_question_changed(&self, f: impl Fn() + 'static) {
+        self.state.on_question.borrow_mut().push(Box::new(f));
+    }
+
+    fn question_changed(&self) {
+        for f in self.state.on_question.borrow().iter() {
+            f();
+        }
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -148,7 +170,7 @@ impl AgentBar {
         self.label.set_label(text);
         self.allow.set_visible(true);
         self.main.set_label("Negar");
-        self.allow.grab_focus();
+        self.question_changed();
         id
     }
 
@@ -164,6 +186,7 @@ impl AgentBar {
         if !self.state.stopped.get() {
             self.show_running();
         }
+        self.question_changed();
         if let Some(cb) = cb {
             cb(yes);
         }

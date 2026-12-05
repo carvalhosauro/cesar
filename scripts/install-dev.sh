@@ -18,6 +18,9 @@ done
 install -Dm644 "$ROOT/data/app.cesar.Cesar.desktop" "$DATA/applications/app.cesar.Cesar.desktop"
 sed -i "s|^Exec=cesar|Exec=$ROOT/target/release/cesar|" "$DATA/applications/app.cesar.Cesar.desktop"
 
+install -Dm755 "$ROOT/target/release/cesar-mcp" "$HOME/.local/bin/cesar-mcp"
+
 gtk-update-icon-cache -q -t "$DATA/icons/hicolor" 2>/dev/null || true
 update-desktop-database -q "$DATA/applications" 2>/dev/null || true
 echo "Cesar instalado: procure \"Cesar\" no menu (Meta)."
+echo "Agentes: claude mcp add cesar -- $HOME/.local/bin/cesar-mcp"
