@@ -7,6 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use webkit6::prelude::*;
 
+use super::history_panel::HistoryPanel;
 use super::metrics::*;
 use super::palette::{Palette, PaletteItem, PaletteMode, PalettePick};
 use super::sidebar_view::{Icons, MenuTarget, NavState, SidebarAction, SidebarView};
@@ -22,6 +23,7 @@ use crate::webkit_factory::WebKitFactory;
 const DEFAULT_PROFILE: &str = "pessoal";
 const EMPTY_PAGE: &str = "empty";
 const MIDDLE_BUTTON: u32 = 2;
+const HISTORY_PANEL_LIMIT: usize = 500;
 /// Icon name of the app (menu, panel launcher; hicolor `app.cesar.Cesar.png`).
 pub const APP_ICON: &str = "app.cesar.Cesar";
 /// Icon the window itself reports (Alt+Tab switcher); hicolor `app.cesar.Cesar.Window.png`.
@@ -78,6 +80,7 @@ struct Inner {
     tab_cycle: RefCell<Option<(Vec<TabId>, usize)>>,
     /// Spotlight-style search and command palette.
     palette: Palette,
+    history_panel: HistoryPanel,
     /// The open right-click menu, parented to the sidebar.
     menu: RefCell<Option<gtk::PopoverMenu>>,
     /// When each loaded tab was last shown (for putting idle tabs to sleep).
@@ -125,6 +128,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         .build();
     let page_area = gtk::Overlay::builder().child(&stack).build();
     page_area.add_overlay(&load_bar);
+    let page_area_ref = page_area.clone();
     let frame = SquircleBin::new(CONTENT_RADIUS);
     frame.set_child(Some(&page_area));
     frame.set_background(Some(gtk::gdk::RGBA::new(0.086, 0.086, 0.094, 1.0)));
@@ -146,6 +150,37 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             move |mode, choice| {
                 if let Some(i) = pick.upgrade() {
                     on_palette_pick(&i, mode, choice);
+                }
+            },
+        );
+        let (hp, ho, hc) = (weak.clone(), weak.clone(), weak.clone());
+        let history_panel = HistoryPanel::new(
+            move |query| {
+                hp.upgrade()
+                    .and_then(|i| {
+                        let store = i.store.borrow();
+                        let st = store.as_ref()?;
+                        if query.is_empty() {
+                            st.recent_history(HISTORY_PANEL_LIMIT).ok()
+                        } else {
+                            st.search_history(query, HISTORY_PANEL_LIMIT).ok()
+                        }
+                    })
+                    .unwrap_or_default()
+            },
+            move |url| {
+                if let Some(i) = ho.upgrade() {
+                    i.sidebar.borrow_mut().new_tab(&url);
+                    i.history_panel.hide();
+                    refresh(&i);
+                }
+            },
+            move |since| {
+                if let Some(i) = hc.upgrade() {
+                    if let Some(store) = i.store.borrow_mut().as_mut() {
+                        let _ = store.clear_history(since);
+                    }
+                    toast_plain(&i, "Histórico apagado");
                 }
             },
         );
@@ -180,6 +215,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             tab_cycle: RefCell::new(None),
             menu: RefCell::new(None),
             palette,
+            history_panel,
             last_used: RefCell::new(std::collections::HashMap::new()),
         }
     });
@@ -187,6 +223,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     let layout = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).build();
     layout.append(inner.sidebar_view.widget());
     layout.append(&frame);
+    page_area_ref.add_overlay(inner.history_panel.widget());
     let root = gtk::Overlay::builder().child(&layout).build();
     root.add_overlay(inner.palette.widget());
     inner.toasts.set_child(Some(&root));
@@ -825,12 +862,13 @@ fn zoom_active(inner: &Shared, dir: i32) {
     toast_plain(inner, &format!("Zoom {}%", crate::zoom::percent(level)));
 }
 
-/// History panel (Ctrl+Y). Interim until the panel lands (plan 2, task 8).
+/// History panel (Ctrl+Y).
 fn toggle_history(inner: &Shared) {
-    toast_plain(
-        inner,
-        "Painel de histórico em breve — o histórico já aparece na busca (Ctrl+T)",
-    );
+    if inner.history_panel.is_open() {
+        inner.history_panel.hide();
+    } else {
+        inner.history_panel.show();
+    }
 }
 
 /// Opens (or closes) the Web Inspector of the active page.

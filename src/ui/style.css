@@ -256,3 +256,12 @@ progressbar.load-bar > trough > progress {
   font-size: 12px;
   color: #a1a1aa;
 }
+
+.history-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.danger-link {
+  color: #ff6961;
+}

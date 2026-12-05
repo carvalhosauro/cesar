@@ -1,3 +1,4 @@
+pub mod history_panel;
 pub mod metrics;
 pub mod palette;
 pub mod panel_icon;
