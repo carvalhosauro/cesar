@@ -16,6 +16,9 @@ DATA, CACHE = f"{WORK}/data", f"{WORK}/cache"
 INSTANCE = "bench"
 os.environ["CESAR_INSTANCE"] = INSTANCE
 APP_ID = f"app.cesar.Cesar.{INSTANCE}"
+# A named instance keeps its folders under <XDG base>/cesar-instances/<name>/.
+APP_DATA = f"{DATA}/cesar-instances/{INSTANCE}/cesar"
+APP_CACHE = f"{CACHE}/cesar-instances/{INSTANCE}/cesar"
 SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid()), f"cesar-{INSTANCE}", "agent.sock")
 HZ = os.sysconf("SC_CLK_TCK")
 FIXTURES = os.path.join(ROOT, "scripts", "fixtures")
@@ -83,7 +86,7 @@ def start(extra_env=None):
     (process, seconds until the agent socket exists)."""
     if running():
         raise SystemExit("Já há um Cesar de benchmark rodando (instância 'bench'); feche-o antes.")
-    for d in (f"{DATA}/cesar/profiles", f"{CACHE}/cesar/profiles"):
+    for d in (f"{APP_DATA}/profiles", f"{APP_CACHE}/profiles"):
         shutil.rmtree(d, ignore_errors=True)
     env = dict(os.environ, XDG_DATA_HOME=DATA, XDG_CACHE_HOME=CACHE, CESAR_AGENT_ALLOW_FILE="1")
     env.update(extra_env or {})

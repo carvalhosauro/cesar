@@ -36,12 +36,13 @@ pub fn to_gsk_path(segs: &[Seg]) -> gsk::Path {
 /// Draws `node` clipped to the squircle. GSK rasterizes a fill clip on the CPU and uploads
 /// it every frame, so a window-sized fill cost ~27% of a core during video. Only the four
 /// corner squares (where the outline curves) go through the fill; the rest uses plain
-/// rectangle clips, which the GPU does for free. The regions don't overlap, so
-/// translucent content is drawn exactly once.
+/// rectangle clips, which the GPU does for free. Neighbouring regions overlap by 1 px
+/// on a straight stretch of the outline: at fractional scale their antialiased edges
+/// would otherwise leave hairline seams (opaque pages look the same; a translucent
+/// child is drawn twice along those 1 px lines).
 fn clip_squircle(snapshot: &gtk::Snapshot, node: &gsk::RenderNode, w: f64, h: f64, r: f64) {
-    let e = super::squircle::corner_extent(w, h, r, CORNER_SMOOTHING).ceil();
-    let rect = |x: f64, y: f64, rw: f64, rh: f64| graphene::Rect::new(x as f32, y as f32, rw as f32, rh as f32);
-    if e <= 0.0 || 2.0 * e >= w.min(h) {
+    let rect = |(x, y, rw, rh): super::squircle::Rect| graphene::Rect::new(x as f32, y as f32, rw as f32, rh as f32);
+    let Some(plan) = super::squircle::clip_plan(w, h, r, CORNER_SMOOTHING) else {
         snapshot.push_fill(
             &to_gsk_path(&squircle(w, h, r, CORNER_SMOOTHING)),
             gsk::FillRule::Winding,
@@ -49,20 +50,16 @@ fn clip_squircle(snapshot: &gtk::Snapshot, node: &gsk::RenderNode, w: f64, h: f6
         snapshot.append_node(node);
         snapshot.pop();
         return;
-    }
-    let bands = [
-        rect(0.0, e, w, h - 2.0 * e),
-        rect(e, 0.0, w - 2.0 * e, e),
-        rect(e, h - e, w - 2.0 * e, e),
-    ];
-    for band in &bands {
-        snapshot.push_clip(band);
+    };
+    for band in plan.bands {
+        snapshot.push_clip(&rect(band));
         snapshot.append_node(node);
         snapshot.pop();
     }
     let path = to_gsk_path(&squircle(w, h, r, CORNER_SMOOTHING));
+    let e = plan.side;
     for (x, y) in [(0.0, 0.0), (w - e, 0.0), (0.0, h - e), (w - e, h - e)] {
-        snapshot.push_clip(&rect(x, y, e, e));
+        snapshot.push_clip(&rect((x, y, e, e)));
         snapshot.push_fill(&path, gsk::FillRule::Winding);
         snapshot.append_node(node);
         snapshot.pop();

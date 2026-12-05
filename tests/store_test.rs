@@ -364,3 +364,25 @@ fn clear_history_drops_queued_visits() {
     st.clear_history(None).unwrap();
     assert!(st.recent_history(10).unwrap().is_empty());
 }
+
+#[test]
+fn busy_database_is_an_error_not_corruption() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("cesar.db");
+    let mut s = Sidebar::new();
+    s.new_tab("https://a.com");
+    Store::open(&path).unwrap().save(&s).unwrap();
+    // A database from before WAL (rollback journal): an exclusive lock blocks readers.
+    let locker = rusqlite::Connection::open(&path).unwrap();
+    let _: String = locker
+        .pragma_update_and_check(None, "journal_mode", "DELETE", |r| r.get(0))
+        .unwrap();
+    locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(Store::open(&path).is_err());
+    assert!(
+        !dir.path().join("cesar.db.bak").exists(),
+        "a locked database was moved aside"
+    );
+    locker.execute_batch("COMMIT").unwrap();
+    assert_eq!(Store::open(&path).unwrap().load().unwrap().loose().len(), 1);
+}

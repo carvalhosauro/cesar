@@ -24,14 +24,14 @@ use crate::url_input::site_key;
 use crate::webkit_factory::WebKitFactory;
 
 fn profiles_file() -> std::path::PathBuf {
-    gtk::glib::user_data_dir().join("cesar").join("profiles.json")
+    data_home().join("cesar").join("profiles.json")
 }
 
 /// Paths, session store and saved sidebar of a profile.
 #[expect(clippy::expect_used, reason = "DEFAULT_ID is a constant valid id")]
 fn open_profile(id: &str) -> (crate::profile::ProfilePaths, Option<Store>, Sidebar) {
-    let paths = profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), id)
-        .or_else(|_| profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), DEFAULT_ID))
+    let paths = profile_paths(&data_home(), &cache_home(), id)
+        .or_else(|_| profile_paths(&data_home(), &cache_home(), DEFAULT_ID))
         .expect("default profile id is valid");
     match Store::open_and_load(&paths.db) {
         Ok((st, sidebar)) => (paths, Some(st), sidebar),
@@ -445,8 +445,8 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
         Some(filter) => apply_filter(&inner, filter),
         None if !incognito => {
             let weak = Rc::downgrade(&inner);
-            let data_home = gtk::glib::user_data_dir().join("cesar");
-            let cache_home = gtk::glib::user_cache_dir().join("cesar");
+            let data_home = data_home().join("cesar");
+            let cache_home = cache_home().join("cesar");
             crate::adblock::blocker::start(&data_home.join("filters"), &cache_home.join("filters"), move |filter| {
                 if let Some(inner) = weak.upgrade() {
                     apply_filter(&inner, filter);
@@ -1537,7 +1537,7 @@ fn form_done(inner: &Shared, result: FormResult) {
             if let Some(id) = id {
                 // A deleted profile with the same name may have left data behind: a new
                 // profile starts empty.
-                if let Ok(paths) = profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), &id) {
+                if let Ok(paths) = profile_paths(&data_home(), &cache_home(), &id) {
                     remove_profile_dirs(&paths);
                 }
                 switch_profile(inner, &id);
@@ -1591,7 +1591,7 @@ fn form_done(inner: &Shared, result: FormResult) {
                 ok
             };
             if deleted {
-                if let Ok(paths) = profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), &id) {
+                if let Ok(paths) = profile_paths(&data_home(), &cache_home(), &id) {
                     // WebKit closes the old network session asynchronously and may still
                     // flush cookies/storage: delete after it settles, off the UI thread.
                     gtk::glib::timeout_add_seconds_local_once(PROFILE_DELETE_DELAY_S, move || {

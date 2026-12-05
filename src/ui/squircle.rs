@@ -70,6 +70,39 @@ pub fn corner_extent(width: f64, height: f64, radius: f64, smoothing: f64) -> f6
     corner_params(radius, smoothing, width.min(height) / 2.0).map_or(0.0, |k| k.p)
 }
 
+/// An axis-aligned rectangle: x, y, width, height.
+pub type Rect = (f64, f64, f64, f64);
+
+/// How `SquircleBin` clips a large child: three rectangle bands, plus four `side`×`side`
+/// corner squares at the widget's corners that go through the curve.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipPlan {
+    pub bands: [Rect; 3],
+    pub side: f64,
+}
+
+/// `None` when the corners take most of the box (clip with one fill instead).
+pub fn clip_plan(width: f64, height: f64, radius: f64, smoothing: f64) -> Option<ClipPlan> {
+    let curve = corner_extent(width, height, radius, smoothing);
+    if curve <= 0.0 {
+        return None;
+    }
+    // One spare pixel past the curve: neighbours overlap there, on a straight edge.
+    let side = curve.ceil() + 1.0;
+    if 2.0 * side >= width.min(height) {
+        return None;
+    }
+    let inner_w = width - 2.0 * side + 2.0;
+    Some(ClipPlan {
+        bands: [
+            (0.0, side - 1.0, width, height - 2.0 * side + 2.0),
+            (side - 1.0, 0.0, inner_w, side),
+            (side - 1.0, height - side, inner_w, side),
+        ],
+        side,
+    })
+}
+
 /// Closed clockwise outline of a `width`×`height` rectangle with G2 corners,
 /// starting with a `MoveTo` on the top edge. Layout: `MoveTo`, then per corner
 /// (top-right, bottom-right, bottom-left, top-left) `CubicTo, ArcTo, CubicTo, LineTo`.
@@ -267,6 +300,53 @@ mod tests {
             assert!(!off_edge.is_empty());
             assert!(off_edge.iter().all(in_corner), "{w}x{h} r{r}: {off_edge:?}");
         }
+    }
+
+    fn covered(plan: &ClipPlan, w: f64, h: f64, x: f64, y: f64) -> bool {
+        let inside = |&(rx, ry, rw, rh): &Rect| x >= rx && x <= rx + rw && y >= ry && y <= ry + rh;
+        let e = plan.side;
+        let corners = [
+            (0.0, 0.0, e, e),
+            (w - e, 0.0, e, e),
+            (0.0, h - e, e, e),
+            (w - e, h - e, e, e),
+        ];
+        plan.bands.iter().any(inside) || corners.iter().any(inside)
+    }
+
+    #[test]
+    fn clip_plan_covers_the_box() {
+        let (w, h) = (801.0, 603.0);
+        let plan = clip_plan(w, h, 6.0, CORNER_SMOOTHING).expect("big box");
+        for i in 0..=400 {
+            for j in 0..=300 {
+                let (x, y) = (w * f64::from(i) / 400.0, h * f64::from(j) / 300.0);
+                assert!(covered(&plan, w, h, x, y), "gap at {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn clip_plan_seams_overlap_away_from_the_curve() {
+        // Neighbouring regions overlap by 1 px, so at fractional scale no antialiased
+        // seam shows the background; the overlap lies where the outline is straight.
+        let (w, h, r) = (800.0, 600.0, 6.0);
+        let curve = corner_extent(w, h, r, CORNER_SMOOTHING);
+        let plan = clip_plan(w, h, r, CORNER_SMOOTHING).expect("big box");
+        let [mid, top, bottom] = plan.bands;
+        assert!(curve <= plan.side - 1.0);
+        assert!(mid.1 <= plan.side - 1.0 && mid.1 + mid.3 >= h - plan.side + 1.0);
+        assert!(top.0 <= plan.side - 1.0 && top.0 + top.2 >= w - plan.side + 1.0);
+        assert_eq!((top.1, top.3), (0.0, plan.side));
+        assert_eq!((bottom.1 + bottom.3, bottom.0, bottom.2), (h, top.0, top.2));
+        // The bands never reach into the curved part of a corner.
+        assert!(mid.1 >= curve && top.0 >= curve);
+    }
+
+    #[test]
+    fn clip_plan_gives_up_on_small_boxes() {
+        assert_eq!(clip_plan(30.0, 30.0, 10.0, CORNER_SMOOTHING), None);
+        assert_eq!(clip_plan(300.0, 300.0, 0.0, CORNER_SMOOTHING), None);
     }
 
     #[test]

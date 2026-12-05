@@ -100,6 +100,15 @@ def main():
         check("tabs_list marks the agent's tab", '"agent":true' in t.replace(" ", ""), t)
         r, t = call("tab_close", {"tab": tab})
         check("tab_close closes", not r["isError"], t)
+        # Logout/shutdown send SIGTERM: a change made a moment before must be saved
+        # (the session is otherwise written up to 4 s later).
+        call("tab_open", {"url": CONSOLE + "?sigterm"})
+        app.terminate()
+        app.wait(10)
+        import sqlite3
+        db = sqlite3.connect(f"{tmp}/data/cesar-instances/smoke/cesar/profiles/cesar--agente/cesar.db")
+        urls = [u for (u,) in db.execute("SELECT url FROM tab")]
+        check("SIGTERM saves the session first", any(u.endswith("?sigterm") for u in urls), str(urls))
     finally:
         app.terminate()
         try:

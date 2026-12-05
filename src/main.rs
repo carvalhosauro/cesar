@@ -16,12 +16,33 @@ fn watch_first_frame(window: &adw::ApplicationWindow) {
     });
 }
 
+/// Logout, shutdown and Ctrl+C end the app with a signal, not by closing windows: close
+/// them first, so each one saves its session (pending changes wait up to 4 s otherwise).
+fn quit_on_signals(app: &adw::Application) {
+    const SIGHUP: i32 = 1;
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    for signal in [SIGHUP, SIGINT, SIGTERM] {
+        let app = app.downgrade();
+        glib_unix::unix_signal_add_local(signal, move || {
+            if let Some(app) = app.upgrade() {
+                for window in app.windows() {
+                    window.close();
+                }
+                app.quit();
+            }
+            gtk::glib::ControlFlow::Break
+        });
+    }
+}
+
 fn main() -> gtk::glib::ExitCode {
     cesar::perf::mark_start();
     let app_id = cesar::instance::app_id(cesar::instance::name().as_deref());
     let app = adw::Application::builder().application_id(app_id).build();
     // Agents (cesar-mcp) reach the running app through this socket.
     app.connect_startup(cesar::ui::agent_server::start);
+    app.connect_startup(quit_on_signals);
     app.connect_activate(|app| {
         // A second launch reaches the running app: show the existing window instead of
         // opening another one over the same profile.

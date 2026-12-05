@@ -137,8 +137,10 @@ impl Store {
         }
         match Self::open_existing(path) {
             Ok(conn) => Ok(Store::with(conn)),
+            // Locked by another process: a healthy file, not one to move aside.
+            Err(e) if is_busy(&e) => Err(e),
             Err(_) => {
-                std::fs::rename(path, backup_path(path))?;
+                move_aside(path)?;
                 let conn = Self::open_existing(path)?;
                 Ok(Store::with(conn))
             }
@@ -154,7 +156,7 @@ impl Store {
             Ok(sidebar) => Ok((store, sidebar)),
             Err(_) => {
                 drop(store);
-                std::fs::rename(path, backup_path(path))?;
+                move_aside(path)?;
                 let fresh = Self::open(path)?;
                 Ok((fresh, Sidebar::new()))
             }
@@ -174,11 +176,14 @@ impl Store {
         // WAL + NORMAL: a commit appends to the log without an fsync of the main file;
         // on btrfs that took a save from ~12 ms to well under 1 ms. A power cut can lose
         // the last commit, never corrupt the file.
-        let mode: String = conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            return Err(StoreError::Sqlite(rusqlite::Error::InvalidQuery));
+        // Best effort: a filesystem without shared memory (some NFS homes) refuses WAL,
+        // and the default journal still works. Corruption shows up in the checks below.
+        let mode: String = conn
+            .pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))
+            .or_else(|e| if sqlite_busy(&e) { Err(e) } else { Ok(String::new()) })?;
+        if mode.eq_ignore_ascii_case("wal") {
+            conn.pragma_update(None, "synchronous", "NORMAL")?;
         }
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match version {
             0 => {
@@ -450,8 +455,58 @@ impl Store {
     }
 }
 
+fn sqlite_busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e,
+        rusqlite::Error::SqliteFailure(f, _)
+            if matches!(f.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+fn is_busy(e: &StoreError) -> bool {
+    matches!(e, StoreError::Sqlite(e) if sqlite_busy(e))
+}
+
+/// Renames the database to `<name>.bak`, and its WAL and shared-memory files with it, so
+/// an old log is never replayed onto the fresh file.
+fn move_aside(path: &Path) -> Result<(), StoreError> {
+    std::fs::rename(path, backup_path(path))?;
+    for suffix in ["-wal", "-shm"] {
+        let mut side = path.as_os_str().to_os_string();
+        side.push(suffix);
+        let side = PathBuf::from(side);
+        if side.exists() {
+            std::fs::rename(&side, backup_path(&side))?;
+        }
+    }
+    Ok(())
+}
+
 fn backup_path(path: &Path) -> PathBuf {
     let mut name = path.file_name().map_or_default(std::ffi::OsStr::to_os_string);
     name.push(".bak");
     path.with_file_name(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_aside_takes_the_wal_and_shm_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("cesar.db");
+        for (name, body) in [("cesar.db", "db"), ("cesar.db-wal", "wal"), ("cesar.db-shm", "shm")] {
+            std::fs::write(dir.path().join(name), body).unwrap();
+        }
+        move_aside(&db).unwrap();
+        for (name, body) in [
+            ("cesar.db.bak", "db"),
+            ("cesar.db-wal.bak", "wal"),
+            ("cesar.db-shm.bak", "shm"),
+        ] {
+            assert_eq!(std::fs::read_to_string(dir.path().join(name)).unwrap(), body);
+        }
+        assert!(!dir.path().join("cesar.db-wal").exists());
+    }
 }

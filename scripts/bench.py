@@ -30,13 +30,14 @@ SITES20 = [
 
 def warm_up():
     """First run of a fresh data folder downloads and compiles the filter lists."""
-    marker = os.path.join(b.WORK, ".warm")
+    marker = os.path.join(b.APP_CACHE, ".warm")
     if os.path.exists(marker):
         return
     print("aquecendo: baixando e compilando as listas de bloqueio (uma vez)…", flush=True)
     p, _ = b.start()
     time.sleep(30)
     b.stop(p)
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
     open(marker, "w").close()
 
 
@@ -165,7 +166,7 @@ def scenario_video(quick):
 def scenario_twenty(quick):
     """The 20 real sites of load-test.py: peak, 90 s, 5 min, database writes while loading."""
     p, _ = b.start()
-    db = f"{b.DATA}/cesar/profiles/cesar--agente/cesar.db"
+    db = f"{b.APP_DATA}/profiles/cesar--agente/cesar.db"
     seen, stop = set(), [False]
     def watch():
         while not stop[0]:
@@ -207,9 +208,12 @@ QUICK = ["startup", "idle1", "mem1", "render", "frame"]
 
 
 def run(names, repeat, quick):
-    out = {}
+    """Medians per scenario. A scenario that raised is recorded under "_failed" (its
+    budgets then fail); one that returned None (e.g. video without a visible window)
+    under "_skipped"."""
+    out = {"_failed": [], "_skipped": []}
     for name in names:
-        runs = []
+        runs, errors = [], 0
         for i in range(repeat):
             print(f"{name} {i + 1}/{repeat}…", flush=True)
             try:
@@ -217,9 +221,11 @@ def run(names, repeat, quick):
             except (RuntimeError, OSError, ValueError) as e:
                 print(f"  {name}: falhou ({e})", flush=True)
                 r = None
+                errors += 1
             if r is not None:
                 runs.append(r)
         if not runs:
+            out["_failed" if errors else "_skipped"].append(name)
             continue
         keys = [k for k, v in runs[0].items() if isinstance(v, (int, float)) and v is not None]
         med = {k: statistics.median(r[k] for r in runs if r.get(k) is not None) for k in keys}
@@ -249,7 +255,7 @@ def save(result, label):
 
 
 def flat(doc):
-    return {f"{s}.{k}": v for s, d in doc["scenarios"].items() for k, v in d["median"].items()}
+    return {f"{s}.{k}": v for s, d in doc["scenarios"].items() if not s.startswith("_") for k, v in d["median"].items()}
 
 
 def table(doc):
@@ -261,8 +267,20 @@ def check(doc):
     with open(BUDGETS) as f:
         budgets = json.load(f)["budgets"]
     values, failed = flat(doc), []
+    broken, skipped = doc["scenarios"].get("_failed", []), doc["scenarios"].get("_skipped", [])
     for key, rule in budgets.items():
+        scenario = key.split(".", 1)[0]
+        if scenario in broken:
+            print(f"  FAIL {key:<32} não medido: o cenário falhou")
+            failed.append(key)
+            continue
+        if scenario in skipped:
+            print(f"  SKIP {key:<32} cenário pulado (ver aviso acima)")
+            continue
         if key not in values:
+            if scenario in doc["scenarios"]:
+                print(f"  FAIL {key:<32} métrica ausente")
+                failed.append(key)
             continue
         v = values[key]
         ok = v <= rule["max"]

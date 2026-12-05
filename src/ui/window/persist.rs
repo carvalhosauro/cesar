@@ -57,3 +57,12 @@ fn flush_visits(inner: &Shared) {
         Err(e) => gtk::glib::g_warning!("cesar", "cannot record visits: {e:?}"),
     }
 }
+
+/// XDG data/cache base of this instance (see `crate::instance::under`).
+pub(super) fn data_home() -> std::path::PathBuf {
+    crate::instance::under(&gtk::glib::user_data_dir(), crate::instance::name().as_deref())
+}
+
+pub(super) fn cache_home() -> std::path::PathBuf {
+    crate::instance::under(&gtk::glib::user_cache_dir(), crate::instance::name().as_deref())
+}

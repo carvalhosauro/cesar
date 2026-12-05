@@ -26,6 +26,10 @@ REFERENCE_MAX_AGE_S = 3600
 NOISE = {"_pct": 0.2, "_mb": 8.0, "_us": 300.0, "_ms": 40.0, "writes_load": 3.0, "over_16ms": 0.5}
 # Counts that describe the scenario rather than its cost: never a regression.
 INFO = ("renders", "renders_full", "renders_rows", "saves", "save_skips", "wakeups_s", "write_kb", "page_processes")
+# Single worst samples swing with one GC pause or compositor hiccup: shown, never gated.
+INFO_SUFFIX = ("_max_us", "_worst_us")
+# Medians over this many runs on both sides (one run is too noisy to gate on).
+REPEAT = "3"
 
 
 def run(cmd, **kw):
@@ -70,7 +74,7 @@ def reference():
         return None
     subprocess.run(cmd, cwd=tree, check=True)
     env = dict(os.environ, CESAR_BENCH_TARGET=os.path.join(tree, "target"))
-    run([sys.executable, "scripts/bench.py", "--quick", "--no-build", "--label", "main"], env=env)
+    run([sys.executable, "scripts/bench.py", "--quick", "--no-build", "--repeat", REPEAT, "--label", "main"], env=env)
     # bench.py names the file after the current checkout's commit; rename it after main's.
     made = newest("main")
     if made and made != ready:
@@ -92,7 +96,8 @@ def regressions(ref, new):
     out = []
     for key, old in ref.items():
         cur = new.get(key)
-        if cur is None or old is None or key.split(".", 1)[1].startswith(INFO):
+        metric = key.split(".", 1)[1]
+        if cur is None or old is None or metric.startswith(INFO) or metric.endswith(INFO_SUFFIX):
             continue
         if cur > old * (1 + REGRESSION) and cur - old > floor(key):
             out.append((key, old, cur))
@@ -108,12 +113,19 @@ def main():
     if micro.returncode:
         failed.append("perf_micro")
     label = branch()
-    bench = [sys.executable, "scripts/bench.py", "--quick", "--check", "--label", label]
+    bench = [sys.executable, "scripts/bench.py", "--quick", "--check", "--repeat", REPEAT, "--label", label]
     if not build:
         bench.append("--no-build")
-    if run(bench).returncode:
+    done = run(bench, capture_output=True, text=True)
+    print(done.stdout, end="")
+    print(done.stderr, end="", file=sys.stderr)
+    if done.returncode:
         failed.append("budgets")
-    new_path = newest(label)
+    # The file this run wrote (bench.py prints it); never an older run of the branch.
+    written = [ln for ln in done.stdout.splitlines() if ln.startswith(HISTORY) and ln.endswith(".json")]
+    new_path = written[-1] if written else None
+    if new_path is None:
+        failed.append("no benchmark result")
     ref_path = reference()
     if new_path and ref_path:
         print("\n## Performance\n")
