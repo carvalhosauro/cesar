@@ -57,6 +57,9 @@ pub struct SidebarView {
     fold_icon: PanelIcon,
     /// Folder rows of the last render: row widget and, when expanded, its revealer + chevron.
     folders: std::cell::RefCell<std::collections::HashMap<FolderId, FolderWidgets>>,
+    /// Widgets the palette grows from (rebuilt with the layout).
+    address_widget: std::cell::RefCell<Option<gtk::Widget>>,
+    new_tab_widget: std::cell::RefCell<Option<gtk::Widget>>,
     /// Icon of the folded layout's expand button (rebuilt with the layout).
     unfold_icon: std::cell::RefCell<Option<PanelIcon>>,
     root: gtk::Box,
@@ -205,6 +208,8 @@ impl SidebarView {
             clip,
             fold_icon,
             unfold_icon: std::cell::RefCell::new(None),
+            address_widget: std::cell::RefCell::new(None),
+            new_tab_widget: std::cell::RefCell::new(None),
             folders: std::cell::RefCell::new(std::collections::HashMap::new()),
             root,
             body,
@@ -303,7 +308,9 @@ impl SidebarView {
         }
         let active = s.active();
 
-        self.body.append(&self.address_row(folded, nav));
+        let address = self.address_row(folded, nav);
+        self.address_widget.replace(Some(address.clone()));
+        self.body.append(&address);
         if !(folded && s.pins().is_empty()) {
             self.body.append(&self.pins(s, active, folded, icons));
             self.body.append(&divider());
@@ -322,11 +329,13 @@ impl SidebarView {
             d.set_margin_bottom(6);
             list.append(&d);
         }
-        if folded {
-            list.append(&self.folded_new_tab());
+        let new_tab = if folded {
+            self.folded_new_tab()
         } else {
-            list.append(&self.new_tab_row(!s.loose().is_empty()));
-        }
+            self.new_tab_row(!s.loose().is_empty())
+        };
+        self.new_tab_widget.replace(Some(new_tab.clone()));
+        list.append(&new_tab);
         for &id in s.loose() {
             if let Some(tab) = s.tab(id) {
                 list.append(&self.tab_row(tab, active == Some(id), folded, icons));
@@ -561,6 +570,16 @@ impl SidebarView {
             chevron.remove_css_class("open");
         }
         true
+    }
+
+    /// Where the "edit address" search grows from.
+    pub fn address_anchor(&self) -> Option<gtk::Widget> {
+        self.address_widget.borrow().clone()
+    }
+
+    /// Where the "new tab" search grows from.
+    pub fn new_tab_anchor(&self) -> Option<gtk::Widget> {
+        self.new_tab_widget.borrow().clone()
     }
 
     /// The folder's row, to anchor popovers (rename, folded tab list) to it.

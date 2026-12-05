@@ -1,5 +1,5 @@
-pub mod address_dialog;
 pub mod metrics;
+pub mod palette;
 pub mod panel_icon;
 pub mod sidebar_view;
 pub mod squircle;
