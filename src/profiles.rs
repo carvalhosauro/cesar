@@ -234,7 +234,8 @@ mod tests {
     fn invalid_and_duplicate_ids_are_dropped_on_load() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("profiles.json");
-        let entry = |id: &str| format!(r##"{{"id":"{id}","name":"{id}","color":"#0A84FF","engine":"Google","block":"Off"}}"##);
+        let entry =
+            |id: &str| format!(r##"{{"id":"{id}","name":"{id}","color":"#0A84FF","engine":"Google","block":"Off"}}"##);
         std::fs::write(
             &path,
             format!(
@@ -263,8 +264,11 @@ mod tests {
     fn truncated_duplicate_id_has_no_double_dash() {
         let mut p = Profiles::default_set();
         let name = format!("{} bbbb", "a".repeat(29));
-        p.create(&name, "#30D158", SearchEngine::DuckDuckGo, BlockLevel::Standard).unwrap();
-        let second = p.create(&name, "#30D158", SearchEngine::DuckDuckGo, BlockLevel::Standard).unwrap();
+        p.create(&name, "#30D158", SearchEngine::DuckDuckGo, BlockLevel::Standard)
+            .unwrap();
+        let second = p
+            .create(&name, "#30D158", SearchEngine::DuckDuckGo, BlockLevel::Standard)
+            .unwrap();
         assert!(!second.contains("--"), "{second}");
         assert!(second.len() <= 32);
     }

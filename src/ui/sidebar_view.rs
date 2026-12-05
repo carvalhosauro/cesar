@@ -466,7 +466,8 @@ impl SidebarView {
         let address = self.address_row(folded, nav);
         self.address_widget.replace(Some(address.clone()));
         self.body.append(&address);
-        if !(folded && s.pins().is_empty()) {
+        let incognito = self.root.has_css_class("incognito");
+        if !incognito && !(folded && s.pins().is_empty()) {
             self.body.append(&self.pins(s, active, folded, icons));
             self.body.append(&divider());
         }
@@ -638,7 +639,9 @@ impl SidebarView {
         if !folded {
             header.append(&chevron);
         }
-        header.append(&gtk::Image::from_icon_name("cesar-folder"));
+        let folder_icon = gtk::Image::from_icon_name("folder-symbolic");
+        folder_icon.add_css_class("folder-icon");
+        header.append(&folder_icon);
         if !folded {
             header.append(
                 &gtk::Label::builder()
@@ -956,13 +959,15 @@ impl SidebarView {
         emit(&self.on_action, &open, move || SidebarAction::Activate(id));
         row.append(&open);
         if !folded {
-            let pin = gtk::Button::builder()
-                .icon_name("cesar-pin")
-                .tooltip_text("Fixar · Ctrl+D")
-                .css_classes(["flat", "row-action"])
-                .build();
-            emit(&self.on_action, &pin, move || SidebarAction::Pin(id));
-            row.append(&pin);
+            if !self.root.has_css_class("incognito") {
+                let pin = gtk::Button::builder()
+                    .icon_name("cesar-pin")
+                    .tooltip_text("Fixar · Ctrl+D")
+                    .css_classes(["flat", "row-action"])
+                    .build();
+                emit(&self.on_action, &pin, move || SidebarAction::Pin(id));
+                row.append(&pin);
+            }
             let close = gtk::Button::builder()
                 .icon_name("window-close-symbolic")
                 .tooltip_text("Fechar · Ctrl+W")
@@ -975,6 +980,19 @@ impl SidebarView {
         let bin = hover_bin(ROW_RADIUS, if is_active { Some(selected_bg()) } else { None });
         bin.set_child(Some(&row));
         self.on_right_click(&bin, MenuTarget::Tab(id));
+        // Middle click closes the tab, as in other browsers.
+        let middle = gtk::GestureClick::builder().button(gdk::BUTTON_MIDDLE).build();
+        let on = self.on_action.clone();
+        middle.connect_released(move |g, _, x, y| {
+            let inside = g
+                .widget()
+                .is_some_and(|w| x >= 0.0 && y >= 0.0 && x < w.width() as f64 && y < w.height() as f64);
+            if inside {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                on(SidebarAction::Close(id));
+            }
+        });
+        bin.add_controller(middle);
         self.drag_source(&bin, id);
         self.drop_target(&bin, place);
         self.arrive(id, bin, is_active)
