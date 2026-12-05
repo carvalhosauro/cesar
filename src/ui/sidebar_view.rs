@@ -7,6 +7,7 @@ use adw::prelude::*;
 use gtk::{gdk, pango};
 
 use super::metrics::*;
+use super::palette::AnimBin;
 use super::panel_icon::PanelIcon;
 use super::squircle_bin::SquircleBin;
 use super::width_clip::WidthClip;
@@ -38,6 +39,8 @@ pub enum SidebarAction {
     Back,
     Forward,
     ToggleFold,
+    /// Footer button: open the profile switcher.
+    ProfileMenu,
 }
 
 /// Navigation info for the active tab, shown in the top bar and address row.
@@ -71,6 +74,18 @@ pub struct SidebarView {
     back: gtk::Button,
     forward: gtk::Button,
     on_action: OnAction,
+    /// Profile colour for active pin ring, drop indicator and the profile dot.
+    accent: std::cell::Cell<gdk::RGBA>,
+    /// Footer profile button: dot, name and ↑ (folded: only the dot).
+    profile_button: gtk::Button,
+    profile_dot: SquircleBin,
+    profile_name: gtk::Label,
+    profile_arrow: gtk::Image,
+    /// "Janela anônima · Nada é salvo no disco" (incognito, expanded only).
+    incognito_notice: gtk::Label,
+    /// Tabs opened in the background and when: their rows animate in (see `ARRIVE_*`).
+    /// Kept for the whole animation so a re-render mid-way resumes instead of cutting it.
+    arriving: std::cell::RefCell<std::collections::HashMap<TabId, std::time::Instant>>,
     /// While the fold animation runs, `render` must not reset the width.
     animating: std::cell::Cell<bool>,
 }
@@ -196,6 +211,15 @@ impl SidebarView {
         top.append(&nav_buttons);
         let handle = gtk::WindowHandle::builder().child(&top).build();
         root.append(&handle);
+        let incognito_notice = gtk::Label::builder()
+            .label("<b>Janela anônima</b>\nNada é salvo no disco")
+            .use_markup(true)
+            .xalign(0.0)
+            .visible(false)
+            .css_classes(["incognito-notice"])
+            .tooltip_text("Logins, histórico e abas somem ao fechar esta janela")
+            .build();
+        root.append(&incognito_notice);
 
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -203,6 +227,39 @@ impl SidebarView {
             .vexpand(true)
             .build();
         root.append(&body);
+
+        let profile_dot = SquircleBin::new(5.0);
+        profile_dot.set_size_request(10, 10);
+        profile_dot.set_valign(gtk::Align::Center);
+        profile_dot.set_background(Some(accent()));
+        let profile_name = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .max_width_chars(1)
+            .css_classes(["profile-name"])
+            .build();
+        let profile_arrow = gtk::Image::from_icon_name("pan-up-symbolic");
+        profile_arrow.add_css_class("chevron");
+        let footer_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .margin_start(10)
+            .margin_end(10)
+            .build();
+        footer_row.append(&profile_dot);
+        footer_row.append(&profile_name);
+        footer_row.append(&profile_arrow);
+        let profile_button = gtk::Button::builder()
+            .child(&footer_row)
+            .css_classes(["flat"])
+            .height_request(34)
+            .tooltip_text("Perfis")
+            .build();
+        emit(&on_action, &profile_button, || SidebarAction::ProfileMenu);
+        let footer = hover_bin(ROW_RADIUS, None);
+        footer.set_child(Some(&profile_button));
+        root.append(&footer);
 
         let clip = WidthClip::new(&root);
         clip.set_width_request(SIDEBAR_WIDTH);
@@ -221,6 +278,13 @@ impl SidebarView {
             forward,
             on_action,
             animating: std::cell::Cell::new(false),
+            accent: std::cell::Cell::new(accent()),
+            profile_button,
+            profile_dot,
+            profile_name,
+            profile_arrow,
+            incognito_notice,
+            arriving: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
 
@@ -268,13 +332,14 @@ impl SidebarView {
         });
         // Drop indicator: accent squircle border (CSS can't draw on SquircleBin), else CSS.
         let saved: Rc<std::cell::Cell<Option<(gdk::RGBA, f32)>>> = Rc::new(std::cell::Cell::new(None));
+        let accent_color = self.accent.get();
         let (w, keep) = (widget.as_ref().downgrade(), saved.clone());
         target.connect_enter(move |_, _, _| {
             if let Some(w) = w.upgrade() {
                 match w.downcast_ref::<SquircleBin>() {
                     Some(b) => {
                         keep.set(b.border());
-                        b.set_border(Some((accent(), 1.5)));
+                        b.set_border(Some((accent_color, 1.5)));
                     }
                     None => w.add_css_class("drop-target"),
                 }
@@ -333,6 +398,39 @@ impl SidebarView {
         }
     }
 
+    pub fn set_accent(&self, color: gdk::RGBA) {
+        self.accent.set(color);
+        self.profile_dot.set_background(Some(color));
+    }
+
+    /// The next renders animate `id`'s row in (slide down, list grows, glow fades).
+    pub fn mark_arriving(&self, id: TabId) {
+        self.arriving.borrow_mut().insert(id, std::time::Instant::now());
+    }
+
+    pub fn set_profile_name(&self, name: &str) {
+        self.profile_name.set_label(name);
+        self.profile_button.set_tooltip_text(Some(&format!("Perfil: {name}")));
+    }
+
+    /// Incognito window: purple sidebar, a notice at the top, no profile switcher.
+    pub fn set_incognito(&self) {
+        self.root.add_css_class("incognito");
+        if let Some(footer) = self.profile_button.parent() {
+            footer.set_visible(false);
+        }
+        self.incognito_notice.set_visible(!self.root.has_css_class("folded"));
+    }
+
+    /// The footer button the profile menu (and form) grow from.
+    pub fn profile_anchor(&self) -> gtk::Widget {
+        self.profile_button.clone().upcast()
+    }
+
+    pub fn accent(&self) -> gdk::RGBA {
+        self.accent.get()
+    }
+
     pub fn set_animating(&self, on: bool) {
         self.animating.set(on);
     }
@@ -350,6 +448,10 @@ impl SidebarView {
             self.root.remove_css_class("folded");
         }
         self.nav_buttons.set_visible(!folded);
+        self.profile_name.set_visible(!folded);
+        self.profile_arrow.set_visible(!folded);
+        self.incognito_notice
+            .set_visible(!folded && self.root.has_css_class("incognito"));
         // Folded, only the window controls stay in the top row; the spacer would add
         // box spacing and push the row past the 64 px sidebar.
         self.top_spacer.set_visible(!folded);
@@ -480,7 +582,7 @@ impl SidebarView {
             let bin = SquircleBin::new(PIN_RADIUS);
             bin.set_background(Some(if is_active { selected_bg() } else { pin_bg() }));
             if is_active {
-                bin.set_border(Some((accent(), 1.0)));
+                bin.set_border(Some((self.accent.get(), 1.0)));
             }
             let button = gtk::Button::builder()
                 .child(&favicon(tab, 20, "pin-letter", icons.get(&id)))
@@ -875,7 +977,86 @@ impl SidebarView {
         self.on_right_click(&bin, MenuTarget::Tab(id));
         self.drag_source(&bin, id);
         self.drop_target(&bin, place);
-        bin.upcast()
+        self.arrive(id, bin, is_active)
+    }
+
+    /// Wraps a just-opened tab's row in its arrival animation; other rows pass through.
+    fn arrive(&self, id: TabId, bin: SquircleBin, is_active: bool) -> gtk::Widget {
+        let elapsed = {
+            let mut arriving = self.arriving.borrow_mut();
+            let Some(start) = arriving.get(&id).copied() else {
+                return bin.upcast();
+            };
+            let ms = start.elapsed().as_millis() as u32;
+            if ms >= ARRIVE_GLOW_MS {
+                arriving.remove(&id);
+                return bin.upcast();
+            }
+            ms
+        };
+        // Resumes where the previous render left off.
+        let resume = |total: u32| ((elapsed as f64 / total as f64).min(1.0), total.saturating_sub(elapsed));
+        let play = |widget: &gtk::Widget, from: f64, ms: u32, easing: adw::Easing, f: Box<dyn Fn(f64)>| {
+            let a = adw::TimedAnimation::new(widget, from, 1.0, ms.max(1), adw::CallbackAnimationTarget::new(f));
+            a.set_easing(easing);
+            a.play();
+        };
+
+        // Glow: accent tint fading back to the row's normal background.
+        if !is_active {
+            let (p, left) = resume(ARRIVE_GLOW_MS);
+            let accent = self.accent.get();
+            let b = bin.downgrade();
+            play(
+                bin.upcast_ref(),
+                p,
+                left,
+                adw::Easing::EaseInCubic,
+                Box::new(move |t| {
+                    if let Some(b) = b.upgrade() {
+                        let alpha = 0.28 * (1.0 - t) as f32;
+                        b.set_background(
+                            (t < 1.0).then(|| gdk::RGBA::new(accent.red(), accent.green(), accent.blue(), alpha)),
+                        );
+                    }
+                }),
+            );
+        }
+
+        // Slide: the row drops into place while fading in.
+        let anim = AnimBin::new(&bin);
+        let (p, left) = resume(ARRIVE_SLIDE_MS);
+        anim.set_from((0.0, -ARRIVE_DROP));
+        anim.set_progress(p);
+        if p < 1.0 {
+            let a = anim.downgrade();
+            play(
+                anim.upcast_ref(),
+                p,
+                left,
+                adw::Easing::EaseOutCubic,
+                Box::new(move |t| {
+                    if let Some(a) = a.upgrade() {
+                        a.set_progress(t);
+                    }
+                }),
+            );
+        }
+
+        // Grow: the list opens room for the row instead of jumping.
+        let revealer = gtk::Revealer::builder()
+            .child(&anim)
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .build();
+        let (p, left) = resume(ARRIVE_GROW_MS);
+        if p < 1.0 {
+            revealer.set_transition_duration(left);
+            revealer.connect_map(|r| r.set_reveal_child(true));
+        } else {
+            revealer.set_transition_duration(0);
+            revealer.set_reveal_child(true);
+        }
+        revealer.upcast()
     }
 }
 

@@ -7,11 +7,15 @@ fn main() -> gtk::glib::ExitCode {
     app.connect_activate(|app| {
         // A second launch reaches the running app: show the existing window instead of
         // opening another one over the same profile.
-        if let Some(window) = app.active_window() {
+        let normal = app
+            .windows()
+            .into_iter()
+            .find(|w| !w.has_css_class(cesar::ui::window::INCOGNITO_CLASS));
+        if let Some(window) = normal {
             window.present();
             return;
         }
-        cesar::ui::window::build_window(app).present();
+        cesar::ui::window::build_window(app, cesar::ui::window::WindowKind::Normal).present();
     });
     app.run()
 }

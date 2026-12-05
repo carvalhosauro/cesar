@@ -3,6 +3,7 @@ pub mod commands;
 pub mod engine;
 pub mod model;
 pub mod profile;
+pub mod profiles;
 pub mod search;
 pub mod sleep;
 pub mod store;
