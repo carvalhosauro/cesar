@@ -106,7 +106,18 @@ mod imp {
                 if !dash.is_empty() {
                     stroke.set_dash(&dash);
                 }
-                snapshot.append_stroke(&path, &stroke, color);
+                // Stroke inset by half its width so the whole border stays inside the widget.
+                let half = f64::from(*width) / 2.0;
+                let inner = to_gsk_path(&squircle(
+                    w - 2.0 * half,
+                    h - 2.0 * half,
+                    (r - half).max(0.0),
+                    CORNER_SMOOTHING,
+                ));
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(half as f32, half as f32));
+                snapshot.append_stroke(&inner, &stroke, color);
+                snapshot.restore();
             }
         }
     }

@@ -16,6 +16,8 @@ const STRICT_THRESHOLD: f64 = 0.5;
 pub struct WebKitFactory {
     session: webkit6::NetworkSession,
     context: webkit6::WebContext,
+    /// Content-blocker filter applied to every new page, once compiled.
+    filter: std::cell::RefCell<Option<webkit6::UserContentFilter>>,
 }
 
 fn pressure(limit_mb: u32) -> webkit6::MemoryPressureSettings {
@@ -43,7 +45,16 @@ impl WebKitFactory {
         if let Some(manager) = session.website_data_manager() {
             manager.set_favicons_enabled(true);
         }
-        WebKitFactory { session, context }
+        WebKitFactory {
+            session,
+            context,
+            filter: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// Replaces the content-blocker filter for pages created from now on.
+    pub fn set_filter(&self, filter: webkit6::UserContentFilter) {
+        self.filter.replace(Some(filter));
     }
 
     /// Favicons of pages visited with this profile (also for tabs not loaded yet).
@@ -60,6 +71,9 @@ impl ViewFactory for WebKitFactory {
             .network_session(&self.session)
             .web_context(&self.context)
             .build();
+        if let (Some(filter), Some(ucm)) = (self.filter.borrow().as_ref(), view.user_content_manager()) {
+            ucm.add_filter(filter);
+        }
         view.set_hexpand(true);
         view.set_vexpand(true);
         view.load_uri(url);

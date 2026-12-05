@@ -304,7 +304,10 @@ impl SidebarView {
             list.append(&self.folder(s, f, active, folded, icons));
         }
         if !s.folders().is_empty() {
-            list.append(&divider());
+            let d = divider();
+            d.set_margin_top(6);
+            d.set_margin_bottom(6);
+            list.append(&d);
         }
         if folded {
             list.append(&self.folded_new_tab());

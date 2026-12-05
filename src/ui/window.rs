@@ -132,6 +132,14 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     install_shortcuts(&inner);
     install_menu_actions(&inner);
     let weak = Rc::downgrade(&inner);
+    let data_home = gtk::glib::user_data_dir().join("cesar");
+    let cache_home = gtk::glib::user_cache_dir().join("cesar");
+    crate::adblock::blocker::start(&data_home.join("filters"), &cache_home.join("filters"), move |filter| {
+        if let Some(inner) = weak.upgrade() {
+            apply_filter(&inner, filter);
+        }
+    });
+    let weak = Rc::downgrade(&inner);
     gtk::glib::timeout_add_seconds_local(SLEEP_CHECK_SECONDS, move || match weak.upgrade() {
         Some(inner) => {
             sleep_idle_tabs(&inner);
@@ -687,6 +695,18 @@ fn show_active(inner: &Shared) {
     inner.stack.set_visible_child(&view);
     inner.last_used.borrow_mut().insert(id, std::time::Instant::now());
     sleep_idle_tabs(inner);
+}
+
+/// Uses a (re)compiled content-blocker filter for new pages and the pages already open.
+fn apply_filter(inner: &Shared, filter: webkit6::UserContentFilter) {
+    let engine = inner.engine.borrow();
+    engine.factory().set_filter(filter.clone());
+    for id in engine.ids() {
+        if let Some(ucm) = engine.view(id).and_then(|v| v.user_content_manager()) {
+            ucm.remove_all_filters();
+            ucm.add_filter(&filter);
+        }
+    }
 }
 
 /// Unloads the pages of idle tabs (see `SleepPolicy`); they reload when shown again.
