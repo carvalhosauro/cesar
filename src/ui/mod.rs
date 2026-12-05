@@ -1,6 +1,7 @@
 pub mod agent_bar;
 pub mod agent_server;
 pub mod history_panel;
+pub mod icon_size;
 pub mod metrics;
 pub mod palette;
 pub mod panel_icon;

@@ -1773,7 +1773,7 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
             let site = v.uri().and_then(|u| site_key(&u));
             match v.favicon() {
                 Some(texture) => {
-                    inner.icons.borrow_mut().insert(id, texture);
+                    inner.icons.borrow_mut().insert(id, super::icon_size::shrink(texture));
                     inner.icon_sites.borrow_mut().insert(id, site);
                 }
                 // WebKit clears the favicon when a navigation starts; keep ours while
@@ -1879,7 +1879,7 @@ fn request_missing_icons(inner: &Shared) {
             if let (Some(inner), Ok(texture)) = (weak.upgrade(), result)
                 && inner.generation.get() == generation
             {
-                inner.icons.borrow_mut().insert(id, texture);
+                inner.icons.borrow_mut().insert(id, super::icon_size::shrink(texture));
                 inner.icon_sites.borrow_mut().insert(id, site_key(&url_for_site));
                 request_render(&inner);
             }
