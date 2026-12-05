@@ -56,6 +56,7 @@ pub struct SidebarView {
     root: gtk::Box,
     body: gtk::Box,
     nav_buttons: gtk::Box,
+    top_spacer: gtk::Box,
     back: gtk::Button,
     forward: gtk::Button,
     on_action: OnAction,
@@ -201,6 +202,7 @@ impl SidebarView {
             root,
             body,
             nav_buttons,
+            top_spacer: spacer,
             back,
             forward,
             on_action,
@@ -283,6 +285,9 @@ impl SidebarView {
             self.root.remove_css_class("folded");
         }
         self.nav_buttons.set_visible(!folded);
+        // Folded, only the window controls stay in the top row; the spacer would add
+        // box spacing and push the row past the 64 px sidebar.
+        self.top_spacer.set_visible(!folded);
         self.back.set_sensitive(nav.can_back);
         self.forward.set_sensitive(nav.can_forward);
         while let Some(child) = self.body.first_child() {
