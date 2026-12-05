@@ -150,3 +150,7 @@ window.cesar {
 .cesar-sidebar windowcontrols > button.minimize { background-color: #febc2e; }
 .cesar-sidebar windowcontrols > button.maximize { background-color: #28c840; }
 
+
+.shield {
+  color: #30d158;
+}

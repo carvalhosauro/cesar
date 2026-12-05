@@ -120,7 +120,7 @@ impl SidebarView {
         let spacer = gtk::Box::builder().hexpand(true).build();
         top.append(&spacer);
         let nav_buttons = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(2).build();
-        let fold = icon_button("sidebar-show-symbolic", "Dobrar coluna · Ctrl+S");
+        let fold = icon_button("cesar-sidebar-symbolic", "Dobrar coluna · Ctrl+S");
         emit(&on_action, &fold, || SidebarAction::ToggleFold);
         let back = icon_button("go-previous-symbolic", "Voltar · Alt+←");
         emit(&on_action, &back, || SidebarAction::Back);
@@ -182,9 +182,9 @@ impl SidebarView {
 
     fn address_row(&self, folded: bool, nav: &NavState) -> gtk::Widget {
         if folded {
-            let unfold = icon_button("sidebar-show-symbolic", "Expandir coluna · Ctrl+S");
+            let unfold = icon_button("cesar-sidebar-symbolic", "Expandir coluna · Ctrl+S");
             emit(&self.on_action, &unfold, || SidebarAction::ToggleFold);
-            let search = icon_button("system-search-symbolic", "Buscar · Ctrl+T");
+            let search = icon_button("cesar-search-symbolic", "Buscar · Ctrl+T");
             emit(&self.on_action, &search, || SidebarAction::OpenAddress);
             let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).halign(gtk::Align::Center).build();
             col.append(&unfold);
@@ -194,7 +194,8 @@ impl SidebarView {
         let bin = SquircleBin::new(10.0);
         bin.set_background(Some(hover_bg()));
         let row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(10).margin_start(12).margin_end(12).build();
-        let shield = gtk::Image::from_icon_name("security-high-symbolic");
+        let shield = gtk::Image::from_icon_name("cesar-shield-symbolic");
+        shield.add_css_class("shield");
         row.append(&shield);
         let host = if nav.host.is_empty() { "Buscar ou digitar endereço".to_string() } else { nav.host.clone() };
         let label = gtk::Label::builder()
@@ -241,7 +242,7 @@ impl SidebarView {
             bin.set_child(Some(&button));
             let overlay = gtk::Overlay::builder().child(&bin).css_classes(["pin"]).build();
             let unpin = gtk::Button::builder()
-                .icon_name("list-remove-symbolic")
+                .icon_name("cesar-unpin-symbolic")
                 .tooltip_text("Desafixar · Ctrl+D")
                 .css_classes(["flat", "row-action"])
                 .halign(gtk::Align::End)
@@ -250,6 +251,11 @@ impl SidebarView {
             emit(&self.on_action, &unpin, move || SidebarAction::Unpin(id));
             overlay.add_overlay(&unpin);
             grid.attach(&overlay, i as i32 % cols, i as i32 / cols, 1, 1);
+        }
+        // Keep the grid at `cols` columns even when the last row is not full.
+        let n = s.pins().len() as i32;
+        for i in n..((n + cols - 1) / cols) * cols {
+            grid.attach(&gtk::Box::new(gtk::Orientation::Horizontal, 0), i % cols, i / cols, 1, 1);
         }
         grid.upcast()
     }
@@ -261,7 +267,7 @@ impl SidebarView {
             let chevron = if f.open { "pan-down-symbolic" } else { "pan-end-symbolic" };
             header.append(&gtk::Image::from_icon_name(chevron));
         }
-        header.append(&gtk::Image::from_icon_name("folder-symbolic"));
+        header.append(&gtk::Image::from_icon_name("cesar-folder-symbolic"));
         if !folded {
             header.append(&gtk::Label::builder().label(&f.name).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).css_classes(["folder-name"]).build());
             header.append(&gtk::Label::builder().label(f.tabs.len().to_string()).css_classes(["count"]).build());
@@ -326,7 +332,7 @@ impl SidebarView {
         emit(&self.on_action, &open, move || SidebarAction::Activate(id));
         row.append(&open);
         if !folded {
-            let pin = gtk::Button::builder().icon_name("view-pin-symbolic").tooltip_text("Fixar · Ctrl+D").css_classes(["flat", "row-action"]).build();
+            let pin = gtk::Button::builder().icon_name("cesar-pin-symbolic").tooltip_text("Fixar · Ctrl+D").css_classes(["flat", "row-action"]).build();
             emit(&self.on_action, &pin, move || SidebarAction::Pin(id));
             row.append(&pin);
             let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Fechar · Ctrl+W").css_classes(["flat", "row-action", "close"]).margin_end(4).build();
