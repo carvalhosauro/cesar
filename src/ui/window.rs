@@ -7,6 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use webkit6::prelude::*;
 
+use super::agent_bar::{AGENT_PURPLE, AgentBar};
 use super::history_panel::HistoryPanel;
 use super::metrics::*;
 use super::palette::{Palette, PaletteItem, PaletteMode, PalettePick};
@@ -14,10 +15,12 @@ use super::profile_form::{FormResult, ProfileForm};
 use super::profile_menu::{ProfileMenu, ProfilePick};
 use super::sidebar_view::{Icons, MenuTarget, NavState, SidebarAction, SidebarView};
 use super::squircle_bin::SquircleBin;
+use crate::agent::protocol::{Content, Reply};
+use crate::agent::tools::{Call, NavTarget};
 use crate::engine::Engine;
 use crate::model::{FolderId, Sidebar, TabId};
 use crate::profile::{profile_paths, remove_profile_dirs};
-use crate::profiles::{BlockLevel, DEFAULT_ID, Profile, Profiles};
+use crate::profiles::{AGENT_ID, BlockLevel, DEFAULT_ID, Profile, Profiles};
 use crate::sleep::{AwakeTab, SleepPolicy, tabs_to_sleep};
 use crate::store::Store;
 use crate::url_input::site_key;
@@ -41,6 +44,8 @@ fn open_profile(id: &str) -> (crate::profile::ProfilePaths, Option<Store>, Sideb
     }
 }
 const EMPTY_PAGE: &str = "empty";
+/// How long agent navigation waits for a page to finish loading.
+const AGENT_LOAD_TIMEOUT_S: u32 = 30;
 /// Wait before deleting a removed profile's folders (its network session shuts down).
 const PROFILE_DELETE_DELAY_S: u32 = 3;
 const MIDDLE_BUTTON: u32 = 2;
@@ -79,6 +84,28 @@ fn empty_page() -> gtk::Widget {
 
 struct Inner {
     kind: WindowKind,
+    /// Agent window only: the "Claude está navegando" strip with Parar / questions.
+    agent_bar: Option<AgentBar>,
+    /// Agent calls received so far (the newest keeps the sidebar's working mark).
+    agent_calls: Cell<u64>,
+    /// Tabs the agent opened or acted on: the purple frame and strip show only while
+    /// the user is looking at one of them.
+    agent_tabs: RefCell<std::collections::HashSet<TabId>>,
+    /// The agent's own "current tab" (the user may be looking at another one).
+    agent_current: Cell<Option<TabId>>,
+    /// Agent calls not answered yet (the script-submit guard applies only meanwhile).
+    agent_in_flight: Cell<u32>,
+    /// Until when the user's Permitir lets form navigations through.
+    agent_form_ok_until: Cell<Option<std::time::Instant>>,
+    /// A form submission by page script that the guard blocked (reported by `settle`).
+    agent_blocked_submit: RefCell<Option<String>>,
+    /// The page frame (agent window: purple border on agent tabs).
+    frame: SquircleBin,
+    /// Invisible, full-size layer for pages the agent uses off-screen.
+    backstage: gtk::Overlay,
+    /// Agent window only: recent requests per tab (`network` tool), each with a sequence
+    /// number so the response can fill in its status later.
+    net_log: RefCell<std::collections::HashMap<TabId, std::collections::VecDeque<(u64, serde_json::Value)>>>,
     /// Bumped on every profile switch (and on close): async results started before it
     /// (favicon lookups) are dropped instead of landing on the new profile's tabs.
     generation: Cell<u64>,
@@ -132,7 +159,12 @@ pub enum WindowKind {
     Normal,
     /// Ephemeral session, no store: nothing reaches the disk.
     Incognito,
+    /// Driven by an agent over MCP: own profile `agente`, purple border, Parar strip.
+    Agent,
 }
+
+/// CSS class of the agent window (`main.rs` skips it when re-presenting).
+pub const AGENT_CLASS: &str = "agent";
 
 /// CSS class carried by incognito windows (`main.rs` skips them when re-presenting).
 pub const INCOGNITO_CLASS: &str = "incognito";
@@ -150,6 +182,7 @@ struct Seed {
 
 fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::ApplicationWindow {
     let incognito = kind == WindowKind::Incognito;
+    let agent = kind == WindowKind::Agent;
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
     load_css();
 
@@ -162,21 +195,49 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
             },
             seed.filter,
         ),
+        None if agent => (
+            Profiles {
+                last: AGENT_ID.into(),
+                list: vec![Profile {
+                    id: AGENT_ID.into(),
+                    name: "Agente".into(),
+                    color: AGENT_PURPLE.into(),
+                    engine: crate::url_input::SearchEngine::DuckDuckGo,
+                    block: BlockLevel::Standard,
+                }],
+            },
+            None,
+        ),
         None => (Profiles::load(&profiles_path), None),
     };
     let profile = profiles.get(&profiles.last).unwrap_or(&profiles.list[0]).clone();
     let (factory, store, restored) = if incognito {
         (WebKitFactory::ephemeral(), None, Sidebar::new())
     } else {
-        let _ = profiles.save(&profiles_path);
+        if !agent {
+            let _ = profiles.save(&profiles_path);
+        }
         let (paths, store, restored) = open_profile(&profile.id);
         (WebKitFactory::new(&paths), store, restored)
     };
     factory.set_blocking(profile.block != BlockLevel::Off);
+    if agent {
+        factory.add_user_script(webkit6::UserScript::new(
+            AGENT_CONSOLE_JS,
+            webkit6::UserContentInjectedFrames::TopFrame,
+            webkit6::UserScriptInjectionTime::Start,
+            &[],
+            &[],
+        ));
+    }
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title(if incognito { "Cesar — anônima" } else { "Cesar" })
+        .title(match kind {
+            WindowKind::Incognito => "Cesar — anônima",
+            WindowKind::Agent => "Cesar — agente",
+            WindowKind::Normal => "Cesar",
+        })
         .icon_name(WINDOW_ICON)
         .default_width(1280)
         .default_height(800)
@@ -186,6 +247,9 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
     window.add_css_class("cesar");
     if incognito {
         window.add_css_class(INCOGNITO_CLASS);
+    }
+    if agent {
+        window.add_css_class(AGENT_CLASS);
     }
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     stack.add_named(&empty_page(), Some(EMPTY_PAGE));
@@ -197,11 +261,26 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
         .can_target(false)
         .build();
     let page_area = gtk::Overlay::builder().child(&stack).build();
+    // Backstage: pages the agent works on while the user looks at another tab. They
+    // need a real size to lay out and render (screenshots), but stay invisible and
+    // never take input.
+    let backstage = gtk::Overlay::builder()
+        .child(&gtk::Box::builder().hexpand(true).vexpand(true).build())
+        .opacity(0.0)
+        .can_target(false)
+        .can_focus(false)
+        .build();
+    page_area.add_overlay(&backstage);
     page_area.add_overlay(&load_bar);
+    let agent_bar = agent.then(AgentBar::new);
+    if let Some(bar) = &agent_bar {
+        page_area.add_overlay(bar.widget());
+    }
     let page_area_ref = page_area.clone();
     let frame = SquircleBin::new(CONTENT_RADIUS);
     frame.set_child(Some(&page_area));
     frame.set_background(Some(gtk::gdk::RGBA::new(0.086, 0.086, 0.094, 1.0)));
+
     frame.set_fallback_rounded(std::env::var("CESAR_ROUNDED_CLIP").is_ok_and(|v| v == "1"));
     frame.set_margin_top(CONTENT_MARGIN);
     frame.set_margin_bottom(CONTENT_MARGIN);
@@ -280,6 +359,16 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
         });
         Inner {
             kind,
+            agent_bar: agent_bar.clone(),
+            agent_calls: Cell::new(0),
+            agent_tabs: RefCell::new(std::collections::HashSet::new()),
+            agent_current: Cell::new(None),
+            agent_in_flight: Cell::new(0),
+            agent_form_ok_until: Cell::new(None),
+            agent_blocked_submit: RefCell::new(None),
+            frame: frame.clone(),
+            backstage: backstage.clone(),
+            net_log: RefCell::new(std::collections::HashMap::new()),
             generation: Cell::new(0),
             profile_menu,
             profile_form,
@@ -324,6 +413,11 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
     install_shortcuts(&inner);
     if incognito {
         inner.sidebar_view.set_incognito();
+    } else if agent {
+        inner.sidebar_view.hide_profile_switcher();
+        guard_agent_downloads(&inner);
+        watch_agent_questions(app, &inner);
+        AGENT_WINDOW.with(|w| w.replace(Rc::downgrade(&inner)));
     } else if let Some(display) = gtk::gdk::Display::default() {
         // Display-wide provider: only the normal window paints the profile colour.
         gtk::style_context_add_provider_for_display(
@@ -376,6 +470,9 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
 /// Frees what a closed window holds: its pages (an incognito window's logins and media
 /// end here), store, profile popover and colour CSS.
 fn teardown(inner: &Shared) {
+    if let Some(bar) = &inner.agent_bar {
+        bar.stop(); // ends any call still waiting on this window
+    }
     inner.generation.set(inner.generation.get() + 1);
     let open: Vec<TabId> = inner.engine.borrow().ids();
     for tab in open {
@@ -604,6 +701,8 @@ fn handle(inner: &Shared, action: SidebarAction) {
             inner.sidebar.borrow_mut().activate(id);
         }
         SidebarAction::Close(id) => {
+            inner.net_log.borrow_mut().remove(&id);
+            inner.agent_tabs.borrow_mut().remove(&id);
             if inner.sidebar.borrow_mut().close(id) {
                 drop_view(inner, id);
                 toast(inner, "Aba fechada");
@@ -1213,7 +1312,16 @@ fn toast(inner: &Shared, text: &str) {
 
 fn drop_view(inner: &Shared, id: TabId) {
     if let Some(view) = inner.engine.borrow_mut().drop_view(id) {
-        inner.stack.remove(&view);
+        unparent_view(inner, &view);
+    }
+}
+
+/// Takes a page out of the stack or the backstage, wherever it is.
+fn unparent_view(inner: &Shared, view: &webkit6::WebView) {
+    match view.parent() {
+        Some(p) if p == *inner.stack.upcast_ref::<gtk::Widget>() => inner.stack.remove(view),
+        Some(p) if p == *inner.backstage.upcast_ref::<gtk::Widget>() => inner.backstage.remove_overlay(view),
+        _ => {}
     }
 }
 
@@ -1269,6 +1377,7 @@ fn show_active(inner: &Shared) {
         s.active().and_then(|id| s.tab(id).map(|t| (id, t.url.clone())))
     };
     let Some((id, url)) = target else {
+        update_agent_chrome(inner);
         inner.stack.set_visible_child_name(EMPTY_PAGE);
         inner.load_bar.set_visible(false);
         return;
@@ -1276,12 +1385,16 @@ fn show_active(inner: &Shared) {
     let fresh = !inner.engine.borrow().has_view(id);
     let view = inner.engine.borrow_mut().show(id, &url);
     if fresh {
-        inner.stack.add_named(&view, Some(&format!("tab-{}", id.0)));
         connect_view(inner, id, &view);
         apply_site_zoom(inner, &view, &url);
     }
+    if view.parent().as_ref() != Some(inner.stack.upcast_ref::<gtk::Widget>()) {
+        unparent_view(inner, &view); // back from the backstage
+        inner.stack.add_named(&view, Some(&format!("tab-{}", id.0)));
+    }
     inner.stack.set_visible_child(&view);
     update_load_bar(inner);
+    update_agent_chrome(inner);
     inner.last_used.borrow_mut().insert(id, std::time::Instant::now());
     sleep_idle_tabs(inner);
 }
@@ -1477,6 +1590,12 @@ fn form_done(inner: &Shared, result: FormResult) {
 /// Paints the profile colour on the sidebar accents and the load bar.
 
 fn apply_accent(inner: &Shared) {
+    if inner.kind == WindowKind::Agent {
+        inner
+            .sidebar_view
+            .set_accent(gtk::gdk::RGBA::parse(AGENT_PURPLE).unwrap_or_else(|_| accent()));
+        return;
+    }
     if inner.kind == WindowKind::Incognito {
         return;
     }
@@ -1486,15 +1605,17 @@ fn apply_accent(inner: &Shared) {
         inner.sidebar_view.set_accent(rgba);
     }
     inner.accent_css.load_from_string(&format!(
-        "window.cesar:not(.incognito) progressbar.load-bar > trough > progress {{ background-color: {color}; }}\n\
-         window.cesar:not(.incognito) .folder-icon {{ color: {color}; }}\n\
-         window.cesar:not(.incognito) .drop-target {{ box-shadow: inset 0 2px 0 0 {color}; }}"
+        "window.cesar:not(.incognito):not(.agent) progressbar.load-bar > trough > progress {{ background-color: {color}; }}\n\
+         window.cesar:not(.incognito):not(.agent) .folder-icon {{ color: {color}; }}\n\
+         window.cesar:not(.incognito):not(.agent) .drop-target {{ box-shadow: inset 0 2px 0 0 {color}; }}"
     ));
 }
 
 /// Unloads the pages of idle tabs (see `SleepPolicy`); they reload when shown again.
 fn sleep_idle_tabs(inner: &Shared) {
     let active = inner.sidebar.borrow().active();
+    // The agent's working tab keeps its page (typed values, refs) between calls.
+    let agent_tab = inner.agent_current.get();
     let now = std::time::Instant::now();
     let awake: Vec<AwakeTab> = {
         let engine = inner.engine.borrow();
@@ -1509,7 +1630,10 @@ fn sleep_idle_tabs(inner: &Shared) {
             })
             .collect()
     };
-    for id in tabs_to_sleep(&SleepPolicy::default(), now, &awake, active) {
+    for id in tabs_to_sleep(&SleepPolicy::default(), now, &awake, active)
+        .into_iter()
+        .filter(|id| Some(*id) != agent_tab)
+    {
         drop_view(inner, id);
         inner.last_used.borrow_mut().remove(&id);
     }
@@ -1522,6 +1646,9 @@ fn owns(inner: &Shared, id: TabId, view: &webkit6::WebView) -> bool {
 }
 
 fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
+    if inner.kind == WindowKind::Agent {
+        log_requests(inner, id, view);
+    }
     let weak = Rc::downgrade(inner);
     view.connect_title_notify(move |v| {
         if let Some(inner) = weak.upgrade()
@@ -1587,6 +1714,30 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
         let Some(action) = nav.navigation_action() else {
             return false;
         };
+        // Agent window, a call in flight: a form submitted by page script (not through
+        // the approved path) is blocked — the agent can't bypass the question.
+        if let Some(inner) = weak.upgrade()
+            && inner.kind == WindowKind::Agent
+            && inner.agent_in_flight.get() > 0
+            && matches!(
+                action.navigation_type(),
+                webkit6::NavigationType::FormSubmitted | webkit6::NavigationType::FormResubmitted
+            )
+            && !inner
+                .agent_form_ok_until
+                .get()
+                .is_some_and(|t| std::time::Instant::now() < t)
+        {
+            let host = action
+                .request()
+                .and_then(|r| r.uri())
+                .and_then(|u| url::Url::parse(&u).ok())
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_default();
+            inner.agent_blocked_submit.replace(Some(host));
+            decision.ignore();
+            return true;
+        }
         let ctrl = action.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
         let middle = action.mouse_button() == MIDDLE_BUTTON;
         if action.navigation_type() != webkit6::NavigationType::LinkClicked || !(ctrl || middle) {
@@ -1799,4 +1950,701 @@ fn render_sidebar(inner: &Shared) {
     inner
         .sidebar_view
         .render(&inner.sidebar.borrow(), inner.folded.get(), &nav, &inner.icons.borrow());
+}
+
+// ---- Agent (MCP) -----------------------------------------------------------------
+
+thread_local! {
+    /// The open agent window, if any.
+    static AGENT_WINDOW: RefCell<std::rc::Weak<Inner>> = RefCell::new(std::rc::Weak::new());
+}
+
+/// Exactly one reply per tool call: `send` consumes it, and dropping it unsent (the
+/// agent window closed mid-call, a page went away) still answers with an error, so the
+/// bridge never waits for nothing.
+struct Done(Option<Box<dyn FnOnce(Reply)>>);
+
+impl Done {
+    fn new(f: impl FnOnce(Reply) + 'static) -> Done {
+        Done(Some(Box::new(f)))
+    }
+
+    fn send(mut self, reply: Reply) {
+        if let Some(f) = self.0.take() {
+            f(reply);
+        }
+    }
+}
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f(Reply::Err("A janela do agente foi fechada antes de terminar".into()));
+        }
+    }
+}
+
+const STOPPED: &str = "O usuário parou o agente no Cesar";
+
+fn stopped(inner: &Shared) -> bool {
+    inner.agent_bar.as_ref().is_some_and(AgentBar::is_stopped)
+}
+
+fn text_reply(t: impl Into<String>) -> Reply {
+    Reply::Ok(vec![Content::text(t)])
+}
+
+/// The agent window, opened (without stealing focus from a user window) if needed.
+fn agent_window(app: &adw::Application) -> Shared {
+    if let Some(inner) = AGENT_WINDOW.with(|w| w.borrow().upgrade()) {
+        return inner;
+    }
+    let window = build(app, WindowKind::Agent, None);
+    // Never steal focus from what the user is doing: it waits in the taskbar.
+    window.minimize();
+    window.set_visible(true); // not present(): that would ask the compositor for focus
+    AGENT_WINDOW
+        .with(|w| w.borrow().upgrade())
+        .expect("agent window registered itself")
+}
+
+/// Resolves `tab` (None = active tab) to a tab of the agent window.
+fn agent_tab(inner: &Shared, tab: Option<u64>) -> Result<TabId, String> {
+    let s = inner.sidebar.borrow();
+    match tab {
+        Some(n) => s
+            .tab(TabId(n))
+            .map(|t| t.id)
+            .ok_or_else(|| format!("Aba {n} não existe na janela do agente")),
+        None => inner
+            .agent_current
+            .get()
+            .filter(|id| s.tab(*id).is_some())
+            .or_else(|| s.active())
+            .ok_or_else(|| "A janela do agente não tem aba aberta; use tab_open".to_string()),
+    }
+}
+
+/// Runs one tool call from the agent socket; `done` gets exactly one reply.
+pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn FnOnce(Reply)>) {
+    let inner = agent_window(app);
+    let done = working_until_done(&inner, Done(Some(reply)));
+    if stopped(&inner) {
+        done.send(Reply::Err(STOPPED.into()));
+        return;
+    }
+    match call {
+        Call::TabsList => {
+            let s = inner.sidebar.borrow();
+            let active = s.active();
+            let current = inner.agent_current.get();
+            let tabs: Vec<serde_json::Value> = s
+                .visual_order()
+                .into_iter()
+                .filter_map(|id| s.tab(id))
+                .map(|t| {
+                    serde_json::json!({"id": t.id.0, "title": t.display_title(), "url": t.url, "active": active == Some(t.id), "agent": current == Some(t.id)})
+                })
+                .collect();
+            done.send(text_reply(serde_json::Value::Array(tabs).to_string()));
+        }
+        Call::TabOpen { url } => {
+            let engine = inner.profile.borrow().engine;
+            let target = url
+                .as_deref()
+                .and_then(|u| crate::url_input::normalize_input(u, engine))
+                .unwrap_or_else(|| "about:blank".into());
+            if let Err(e) = agent_url_allowed(&target) {
+                return done.send(Reply::Err(e));
+            }
+            // In the background: the user's visible tab stays as it is.
+            let empty = inner.sidebar.borrow().active().is_none();
+            let id = if empty {
+                inner.sidebar.borrow_mut().new_tab(&target)
+            } else {
+                let id = inner.sidebar.borrow_mut().open_in_background(&target);
+                inner.sidebar_view.mark_arriving(id);
+                id
+            };
+            refresh(&inner);
+            wait_load(&inner, id, done);
+        }
+        Call::TabClose { tab } => match agent_tab(&inner, Some(tab)) {
+            Ok(id) => {
+                handle(&inner, SidebarAction::Close(id));
+                if inner.sidebar.borrow().tab(id).is_some() {
+                    done.send(Reply::Err(format!("A aba {tab} não pôde ser fechada")));
+                } else {
+                    done.send(text_reply(format!("Aba {tab} fechada")));
+                }
+            }
+            Err(e) => done.send(Reply::Err(e)),
+        },
+        Call::Navigate { tab, to } => {
+            let view = match agent_tab(&inner, tab).map(|id| (id, agent_view(&inner, id))) {
+                Ok((id, Some(v))) => (id, v),
+                Ok((_, None)) => return done.send(Reply::Err("A aba não pôde ser carregada".into())),
+                Err(e) => return done.send(Reply::Err(e)),
+            };
+            let (id, view) = view;
+            match to {
+                NavTarget::Url(u) => {
+                    let engine = inner.profile.borrow().engine;
+                    let Some(url) = crate::url_input::normalize_input(&u, engine) else {
+                        return done.send(Reply::Err("URL vazia".into()));
+                    };
+                    if let Err(e) = agent_url_allowed(&url) {
+                        return done.send(Reply::Err(e));
+                    }
+                    inner.sidebar.borrow_mut().set_url(id, &url);
+                    view.load_uri(&url);
+                }
+                NavTarget::Back if view.can_go_back() => view.go_back(),
+                NavTarget::Forward if view.can_go_forward() => view.go_forward(),
+                NavTarget::Back | NavTarget::Forward => {
+                    return done.send(Reply::Err("Não há página para onde ir no histórico desta aba".into()));
+                }
+                NavTarget::Reload => view.reload(),
+            }
+            wait_load(&inner, id, done);
+        }
+        Call::ReadPage { tab, interactive_only } => with_page(&inner, tab, done, move |_, view, done| {
+            page_call(&view, &format!("__cesar.snapshot({interactive_only})"), move |r| {
+                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())))
+            })
+        }),
+        Call::GetText { tab } => with_page(&inner, tab, done, |_, view, done| {
+            page_call(&view, "__cesar.text()", move |r| {
+                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())))
+            })
+        }),
+        Call::Screenshot { tab } => with_page(&inner, tab, done, |_, view, done| {
+            // The virtual cursor stays out of the agent's picture.
+            let v = view.clone();
+            page_call(&view, "__cesar.cursorVisible(false)", move |_| screenshot(v, done));
+        }),
+        Call::Click { tab, r#ref } => with_page(&inner, tab, done, move |inner, view, done| {
+            point_then(inner, view, Some(r#ref), done, move |inner, view, done| {
+                act(
+                    inner,
+                    view,
+                    done,
+                    move |force: &str| format!("__cesar.click({ref}, {force})", ref = r#ref),
+                )
+            })
+        }),
+        Call::Type {
+            tab,
+            r#ref,
+            text,
+            submit,
+        } => with_page(&inner, tab, done, move |inner, view, done| {
+            let text = serde_json::to_string(&text).expect("string");
+            point_then(inner, view, Some(r#ref), done, move |inner, view, done| {
+                act(
+                    inner,
+                    view,
+                    done,
+                    move |force: &str| format!("__cesar.type({ref}, {text}, {submit}, {force})", ref = r#ref),
+                )
+            })
+        }),
+        Call::PressKey { tab, key } => with_page(&inner, tab, done, move |inner, view, done| {
+            let key = serde_json::to_string(&key).expect("string");
+            act(inner, view, done, move |force: &str| {
+                format!("__cesar.key({key}, {force})")
+            })
+        }),
+        Call::Scroll { tab, r#ref, dy } => with_page(&inner, tab, done, move |_, view, done| {
+            let r = r#ref.map_or("null".to_string(), |n| n.to_string());
+            page_call(&view, &format!("__cesar.scroll({r}, {dy})"), move |r| {
+                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.to_string())))
+            })
+        }),
+        Call::RunJs { tab, code } => with_page(&inner, tab, done, move |_, view, done| {
+            view.evaluate_javascript(&code, None, None, None::<&gtk::gio::Cancellable>, move |r| {
+                done.send(match r {
+                    Ok(v) if v.is_undefined() => text_reply("undefined"),
+                    Ok(v) => text_reply(v.to_json(0).map_or_else(|| v.to_str().to_string(), |j| j.to_string())),
+                    Err(e) => Reply::Err(format!("erro de JavaScript: {}", e.message())),
+                })
+            })
+        }),
+        Call::Console { tab, clear } => with_page(&inner, tab, done, move |_, view, done| {
+            let script = if clear {
+                "JSON.stringify((window.__cesarConsole || []).splice(0))"
+            } else {
+                "JSON.stringify(window.__cesarConsole || [])"
+            };
+            view.evaluate_javascript(script, None, None, None::<&gtk::gio::Cancellable>, move |r| {
+                done.send(match r {
+                    Ok(v) => text_reply(v.to_str().to_string()),
+                    Err(e) => Reply::Err(e.message().to_string()),
+                })
+            })
+        }),
+        Call::Network { tab, clear } => match agent_tab(&inner, tab) {
+            Ok(id) => {
+                let mut log = inner.net_log.borrow_mut();
+                let entries: Vec<serde_json::Value> = log
+                    .get(&id)
+                    .map(|q| q.iter().map(|(_, v)| v.clone()).collect())
+                    .unwrap_or_default();
+                if clear {
+                    log.remove(&id);
+                }
+                done.send(text_reply(serde_json::Value::Array(entries).to_string()));
+            }
+            Err(e) => done.send(Reply::Err(e)),
+        },
+    }
+}
+
+/// Makes `id` the active tab of the agent window (so the user sees what the agent
+/// does) and returns its page, creating it if the tab was asleep.
+fn agent_view(inner: &Shared, id: TabId) -> Option<webkit6::WebView> {
+    if inner.sidebar_view.working() != Some(id) {
+        inner.sidebar_view.set_working(Some(id));
+        request_render(inner);
+    }
+    inner.agent_current.set(Some(id));
+    if inner.agent_tabs.borrow_mut().insert(id) {
+        update_agent_chrome(inner);
+    }
+    // Load the page without showing it: the user's visible tab is left alone.
+    let url = inner.sidebar.borrow().tab(id)?.url.clone();
+    let fresh = !inner.engine.borrow().has_view(id);
+    let view = inner.engine.borrow_mut().show(id, &url);
+    if fresh {
+        connect_view(inner, id, &view);
+        apply_site_zoom(inner, &view, &url);
+    }
+    let visible = inner.sidebar.borrow().active() == Some(id);
+    let in_backstage = view.parent().as_ref() == Some(inner.backstage.upcast_ref::<gtk::Widget>());
+    if !visible && !in_backstage {
+        unparent_view(inner, &view);
+        inner.backstage.add_overlay(&view);
+    } else if visible && view.parent().is_none() {
+        inner.stack.add_named(&view, Some(&format!("tab-{}", id.0)));
+    }
+    // Counts as used, so the sleep policy keeps the agent's tab awake.
+    inner.last_used.borrow_mut().insert(id, std::time::Instant::now());
+    Some(view)
+}
+
+/// Agent window: purple frame + strip only while the user looks at an agent tab (or
+/// when the agent is waiting for an answer).
+fn update_agent_chrome(inner: &Shared) {
+    let Some(bar) = &inner.agent_bar else { return };
+    let active = inner.sidebar.borrow().active();
+    let on_agent_tab = active.is_some_and(|id| inner.agent_tabs.borrow().contains(&id));
+    inner.frame.set_border(
+        on_agent_tab
+            .then(|| gtk::gdk::RGBA::parse(AGENT_PURPLE).ok().map(|c| (c, 2.0)))
+            .flatten(),
+    );
+    bar.widget().set_reveal_child(on_agent_tab || bar.has_question());
+}
+
+fn page_summary(id: TabId, view: &webkit6::WebView) -> String {
+    serde_json::json!({
+        "tab": id.0,
+        "url": view.uri().map(|u| u.to_string()).unwrap_or_default(),
+        "title": view.title().map(|t| t.to_string()).unwrap_or_default(),
+    })
+    .to_string()
+}
+
+/// Replies once the page of `id` finishes loading, after `AGENT_LOAD_TIMEOUT_S`
+/// (with a note), or with an error if the user presses Parar meanwhile.
+fn wait_load(inner: &Shared, id: TabId, done: Done) {
+    if stopped(inner) {
+        return done.send(Reply::Err(STOPPED.into()));
+    }
+    let Some(view) = agent_view(inner, id) else {
+        return done.send(Reply::Err("A aba não pôde ser carregada".into()));
+    };
+    if !view.is_loading() {
+        return done.send(text_reply(page_summary(id, &view)));
+    }
+    let slot: Rc<RefCell<Option<Done>>> = Rc::new(RefCell::new(Some(done)));
+    let handler: Rc<RefCell<Option<gtk::glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+    let finish = {
+        let (slot, handler, view) = (slot.clone(), handler.clone(), view.downgrade());
+        Rc::new(move |reply: Reply| {
+            if let Some(done) = slot.take() {
+                if let (Some(h), Some(v)) = (handler.take(), view.upgrade()) {
+                    v.disconnect(h);
+                }
+                done.send(reply);
+            }
+        })
+    };
+    let f = finish.clone();
+    let h = view.connect_load_changed(move |v, event| {
+        if event == webkit6::LoadEvent::Finished {
+            f(text_reply(page_summary(id, v)));
+        }
+    });
+    handler.replace(Some(h));
+    let (f, v) = (finish.clone(), view.downgrade());
+    gtk::glib::timeout_add_seconds_local_once(AGENT_LOAD_TIMEOUT_S, move || {
+        if let Some(v) = v.upgrade() {
+            f(text_reply(format!(
+                "{} (ainda carregando após {AGENT_LOAD_TIMEOUT_S} s)",
+                page_summary(id, &v)
+            )));
+        } else {
+            f(Reply::Err("A aba foi fechada".into()));
+        }
+    });
+    if let Some(bar) = &inner.agent_bar {
+        let f = finish.clone();
+        bar.connect_stop(move || f(Reply::Err("O usuário parou o agente no Cesar".into())));
+    }
+}
+
+const AGENT_WORLD: &str = "cesar-agent";
+const AGENT_CONSOLE_JS: &str = include_str!("agent_console.js");
+const AGENT_NET_LOG_MAX: usize = 300;
+const AGENT_PAGE_JS: &str = include_str!("agent_page.js");
+/// How long a Permitir/Negar question waits before counting as Negar.
+const AGENT_CONFIRM_SECONDS: u32 = 120;
+/// After a click or key, how long to wait for a navigation to start.
+const AGENT_SETTLE_MS: u64 = 400;
+/// After Permitir, form navigations from that tab pass the script-submit guard this long.
+const AGENT_FORM_APPROVAL_S: u64 = 15;
+
+fn confirm_seconds() -> u32 {
+    // Tests shorten the wait; users always get the full two minutes.
+    std::env::var("CESAR_AGENT_CONFIRM_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(AGENT_CONFIRM_SECONDS)
+}
+
+/// Resolves the tab, shows it, and runs `f` with its page.
+fn with_page(inner: &Shared, tab: Option<u64>, done: Done, f: impl FnOnce(&Shared, webkit6::WebView, Done) + 'static) {
+    match agent_tab(inner, tab) {
+        Ok(id) => match agent_view(inner, id) {
+            Some(view) => f(inner, view, done),
+            None => done.send(Reply::Err("A aba não pôde ser carregada".into())),
+        },
+        Err(e) => done.send(Reply::Err(e)),
+    }
+}
+
+/// Evaluates `expr` (after loading `agent_page.js`) in the agent's isolated world and
+/// returns its JSON value; JS exceptions come back as `Err(message)`.
+fn page_call(view: &webkit6::WebView, expr: &str, cb: impl FnOnce(Result<serde_json::Value, String>) + 'static) {
+    let script = format!("{AGENT_PAGE_JS}\n;JSON.stringify({expr})");
+    view.evaluate_javascript(
+        &script,
+        Some(AGENT_WORLD),
+        None,
+        None::<&gtk::gio::Cancellable>,
+        move |r| {
+            cb(match r {
+                Ok(v) => {
+                    let text = v.to_str();
+                    serde_json::from_str(&text).map_err(|e| format!("resposta inválida da página: {e}"))
+                }
+                Err(e) => Err(e.message().to_string()),
+            })
+        },
+    );
+}
+
+/// Runs an action that may submit a form: asks the user first when the page says so,
+/// then repeats it with the approved host (the page re-checks it). Parar, a closed tab
+/// or a changed form end the call with an error instead of acting.
+fn act(inner: &Shared, view: webkit6::WebView, done: Done, expr: impl Fn(&str) -> String + 'static) {
+    let weak = Rc::downgrade(inner);
+    let first = expr("false");
+    let v = view.clone();
+    page_call(&view, &first, move |r| {
+        let Some(inner) = weak.upgrade() else { return };
+        let value = match r {
+            Ok(v) => v,
+            Err(e) => return done.send(Reply::Err(e)),
+        };
+        let Some(kind) = value.get("needsConfirm").and_then(|k| k.as_str()) else {
+            return settle(&inner, v, done);
+        };
+        if stopped(&inner) {
+            return done.send(Reply::Err(STOPPED.into()));
+        }
+        let host = value
+            .get("host")
+            .and_then(|h| h.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let question = if kind == "payment" {
+            format!("Claude quer fazer um pagamento em {host}")
+        } else {
+            format!("Claude quer enviar um formulário em {host}")
+        };
+        let Some(bar) = inner.agent_bar.clone() else {
+            return done.send(Reply::Err("sem faixa do agente".into()));
+        };
+        let weak = Rc::downgrade(&inner);
+        let denied = format!("O usuário negou: {question}");
+        let qid = bar.ask(&question, move |yes| {
+            let Some(inner) = weak.upgrade() else { return };
+            if stopped(&inner) {
+                return done.send(Reply::Err(STOPPED.into()));
+            }
+            if !yes {
+                return done.send(Reply::Err(denied));
+            }
+            // The tab may have been closed or put to sleep while the user decided.
+            if !inner.engine.borrow().ids().into_iter().any(|id| owns(&inner, id, &v)) {
+                return done.send(Reply::Err(
+                    "A aba foi fechada antes da resposta; nada foi enviado".into(),
+                ));
+            }
+            inner.agent_form_ok_until.set(Some(
+                std::time::Instant::now() + std::time::Duration::from_secs(AGENT_FORM_APPROVAL_S),
+            ));
+            let weak = Rc::downgrade(&inner);
+            let v2 = v.clone();
+            let approved = serde_json::to_string(&host).expect("string");
+            page_call(&v, &expr(&approved), move |r| match (r, weak.upgrade()) {
+                (Ok(value), _) if value.get("needsConfirm").is_some() => done.send(Reply::Err(
+                    "O formulário mudou depois da sua permissão; nada foi enviado".into(),
+                )),
+                (Ok(_), Some(inner)) => settle(&inner, v2, done),
+                (Err(e), _) => done.send(Reply::Err(e)),
+                (Ok(_), None) => {}
+            });
+        });
+        gtk::glib::timeout_add_seconds_local_once(confirm_seconds(), move || bar.cancel_question(qid));
+    });
+}
+
+/// After an action: if it started a navigation, wait for the page; else reply now.
+fn settle(inner: &Shared, view: webkit6::WebView, done: Done) {
+    let weak = Rc::downgrade(inner);
+    gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(AGENT_SETTLE_MS), move || {
+        let Some(inner) = weak.upgrade() else { return };
+        if stopped(&inner) {
+            return done.send(Reply::Err(STOPPED.into()));
+        }
+        if let Some(host) = inner.agent_blocked_submit.take() {
+            return done.send(Reply::Err(format!(
+                "A página tentou enviar um formulário para {host} por script; o envio foi bloqueado. \
+                 Use o botão de enviar (click) ou type com submit:true para pedir permissão."
+            )));
+        }
+        let id = inner
+            .engine
+            .borrow()
+            .ids()
+            .into_iter()
+            .find(|id| owns(&inner, *id, &view));
+        match id {
+            Some(id) if view.is_loading() => wait_load(&inner, id, done),
+            Some(id) => done.send(text_reply(format!("ok · {}", page_summary(id, &view)))),
+            None => done.send(text_reply("ok")),
+        }
+    });
+}
+
+/// Agent window downloads ask first: the download is cancelled, and started again
+/// (marked as allowed) only if the user says Permitir.
+fn guard_agent_downloads(inner: &Shared) {
+    let Some(bar) = inner.agent_bar.clone() else { return };
+    let allowed: Rc<RefCell<std::collections::HashSet<String>>> = Rc::default();
+    let session = inner.engine.borrow().factory().session().clone();
+    let weak_session = session.downgrade();
+    session.connect_download_started(move |_, download| {
+        let Some(uri) = download.request().and_then(|r| r.uri()).map(|u| u.to_string()) else {
+            return;
+        };
+        if allowed.borrow_mut().remove(&uri) {
+            return;
+        }
+        download.cancel();
+        let file = uri
+            .split(['?', '#'])
+            .next()
+            .and_then(|u| u.rsplit('/').next())
+            .filter(|f| !f.is_empty())
+            .unwrap_or("um arquivo")
+            .to_string();
+        let (allowed, weak_session, uri2) = (allowed.clone(), weak_session.clone(), uri.clone());
+        let qid = bar.ask(&format!("Claude quer baixar {file}"), move |yes| {
+            if yes && let Some(s) = weak_session.upgrade() {
+                allowed.borrow_mut().insert(uri2.clone());
+                s.download_uri(&uri2);
+            }
+        });
+        let bar = bar.clone();
+        gtk::glib::timeout_add_seconds_local_once(confirm_seconds(), move || bar.cancel_question(qid));
+    });
+}
+
+/// Records the tab's requests for the `network` tool (method, URL, then status/type).
+fn log_requests(inner: &Shared, id: TabId, view: &webkit6::WebView) {
+    let weak = Rc::downgrade(inner);
+    let seq = Rc::new(Cell::new(0u64));
+    view.connect_resource_load_started(move |_, resource, request| {
+        let Some(inner) = weak.upgrade() else { return };
+        let n = seq.get() + 1;
+        seq.set(n);
+        let entry = serde_json::json!({
+            "method": request.http_method().map(|m| m.to_string()).unwrap_or_else(|| "GET".into()),
+            "url": request.uri().map(|u| u.to_string()).unwrap_or_default(),
+            "status": null,
+            "type": null,
+        });
+        {
+            let mut log = inner.net_log.borrow_mut();
+            let q = log.entry(id).or_default();
+            q.push_back((n, entry));
+            while q.len() > AGENT_NET_LOG_MAX {
+                q.pop_front();
+            }
+        }
+        let weak = Rc::downgrade(&inner);
+        let fill = move |resource: &webkit6::WebResource, failed: Option<String>| {
+            let Some(inner) = weak.upgrade() else { return };
+            let mut log = inner.net_log.borrow_mut();
+            let Some(q) = log.get_mut(&id) else { return };
+            if let Some((_, e)) = q.iter_mut().rev().find(|(k, _)| *k == n) {
+                if let Some(r) = resource.response() {
+                    e["status"] = r.status_code().into();
+                    e["type"] = r.mime_type().map(|m| m.to_string()).into();
+                }
+                if let Some(err) = failed {
+                    e["error"] = err.into();
+                }
+            }
+        };
+        let f = fill.clone();
+        resource.connect_finished(move |r| f(r, None));
+        resource.connect_failed(move |r, err| fill(r, Some(err.message().to_string())));
+    });
+}
+
+/// Glides the virtual cursor to `r#ref` (when given), waits for it to arrive, then runs
+/// `then` — so the user sees where the agent acts before it happens.
+fn point_then(
+    inner: &Shared,
+    view: webkit6::WebView,
+    r#ref: Option<u32>,
+    done: Done,
+    then: impl FnOnce(&Shared, webkit6::WebView, Done) + 'static,
+) {
+    let Some(r) = r#ref else { return then(inner, view, done) };
+    let weak = Rc::downgrade(inner);
+    let v = view.clone();
+    page_call(&view, &format!("__cesar.point({r})"), move |res| {
+        let wait = match res {
+            Ok(value) => value.get("waitMs").and_then(|w| w.as_u64()).unwrap_or(0),
+            Err(e) => return done.send(Reply::Err(e)),
+        };
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(wait + 40), move || {
+            let Some(inner) = weak.upgrade() else { return };
+            if stopped(&inner) {
+                return done.send(Reply::Err(STOPPED.into()));
+            }
+            then(&inner, v, done);
+        });
+    });
+}
+
+/// PNG of the visible page, then the virtual cursor is shown again.
+fn screenshot(view: webkit6::WebView, done: Done) {
+    let v = view.clone();
+    view.snapshot(
+        webkit6::SnapshotRegion::Visible,
+        webkit6::SnapshotOptions::NONE,
+        None::<&gtk::gio::Cancellable>,
+        move |r| {
+            page_call(&v, "__cesar.cursorVisible(true)", |_| {});
+            done.send(match r {
+                Ok(texture) => Reply::Ok(vec![Content::Image {
+                    png_base64: crate::agent::base64::encode(&texture.save_to_png_bytes()),
+                }]),
+                Err(e) => Reply::Err(format!("screenshot falhou: {e}")),
+            })
+        },
+    );
+}
+
+/// How long the sidebar keeps showing the agent's working tab after a call ends.
+const AGENT_WORKING_LINGER_MS: u64 = 6000;
+
+/// Wraps `done` so the "working" mark on the sidebar fades out a moment after the last
+/// call ends (a newer call keeps it).
+fn working_until_done(inner: &Shared, done: Done) -> Done {
+    let call = inner.agent_calls.get() + 1;
+    inner.agent_calls.set(call);
+    inner.agent_in_flight.set(inner.agent_in_flight.get() + 1);
+    let weak = Rc::downgrade(inner);
+    Done::new(move |reply| {
+        if let Some(inner) = weak.upgrade() {
+            inner.agent_in_flight.set(inner.agent_in_flight.get().saturating_sub(1));
+        }
+        done.send(reply);
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(AGENT_WORKING_LINGER_MS), move || {
+            if let Some(inner) = weak.upgrade()
+                && inner.agent_calls.get() == call
+                && inner.sidebar_view.working().is_some()
+            {
+                inner.sidebar_view.set_working(None);
+                request_render(&inner);
+            }
+        });
+    })
+}
+
+/// Agent tools refuse local files (`file:`): an MCP host without file access must not
+/// gain it through the browser. Tests opt in with `CESAR_AGENT_ALLOW_FILE=1`.
+fn agent_url_allowed(url: &str) -> Result<(), String> {
+    if url.starts_with("file:") && std::env::var("CESAR_AGENT_ALLOW_FILE").as_deref() != Ok("1") {
+        return Err("O agente não abre arquivos locais (file:)".into());
+    }
+    Ok(())
+}
+
+const AGENT_NOTIFICATION_ID: &str = "agent-question";
+
+/// A question from the agent must reach the user wherever they are: the strip shows
+/// even off the agent's tabs, and a desktop notification opens the agent window.
+fn watch_agent_questions(app: &adw::Application, inner: &Shared) {
+    if app.lookup_action("show-agent").is_none() {
+        let action = gtk::gio::SimpleAction::new("show-agent", None);
+        action.connect_activate(|_, _| {
+            if let Some(inner) = AGENT_WINDOW.with(|w| w.borrow().upgrade()) {
+                if let Some(id) = inner.agent_current.get() {
+                    inner.sidebar.borrow_mut().activate(id);
+                    refresh(&inner);
+                }
+                inner.window.present();
+            }
+        });
+        app.add_action(&action);
+    }
+    let Some(bar) = inner.agent_bar.clone() else { return };
+    let weak = Rc::downgrade(inner);
+    let app = app.downgrade();
+    bar.connect_question_changed(move || {
+        let (Some(inner), Some(app)) = (weak.upgrade(), app.upgrade()) else {
+            return;
+        };
+        update_agent_chrome(&inner);
+        match inner.agent_bar.as_ref().and_then(AgentBar::question_text) {
+            Some(text) => {
+                let n = gtk::gio::Notification::new("Claude precisa da sua permissão");
+                n.set_body(Some(&text));
+                n.set_priority(gtk::gio::NotificationPriority::High);
+                n.set_default_action("app.show-agent");
+                n.add_button("Ver no Cesar", "app.show-agent");
+                app.send_notification(Some(AGENT_NOTIFICATION_ID), &n);
+            }
+            None => app.withdraw_notification(AGENT_NOTIFICATION_ID),
+        }
+    });
 }

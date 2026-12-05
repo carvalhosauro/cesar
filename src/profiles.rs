@@ -10,6 +10,9 @@ use crate::url_input::SearchEngine;
 
 const MAX_ID_LEN: usize = 32;
 pub const DEFAULT_ID: &str = "pessoal";
+/// Folder of the agent window's profile. `slug` collapses dash runs, so no profile
+/// name can ever produce this id (a user's own "Agente" profile is `agente`).
+pub const AGENT_ID: &str = "cesar--agente";
 
 /// (hex, name) of the colours a profile can use.
 pub const COLORS: [(&str, &str); 6] = [
@@ -127,7 +130,8 @@ impl Profiles {
     /// (a hand-edited file), and points `last` at a profile that exists.
     fn sanitized(mut self) -> Profiles {
         let mut seen = std::collections::HashSet::new();
-        self.list.retain(|p| valid_id(&p.id) && seen.insert(p.id.clone()));
+        self.list
+            .retain(|p| valid_id(&p.id) && p.id != AGENT_ID && seen.insert(p.id.clone()));
         if self.get(&self.last).is_none()
             && let Some(first) = self.list.first()
         {
@@ -271,6 +275,25 @@ mod tests {
             .unwrap();
         assert!(!second.contains("--"), "{second}");
         assert!(second.len() <= 32);
+    }
+
+    #[test]
+    fn agent_id_cannot_collide_with_user_profiles() {
+        // slug() collapses dash runs, so no name can ever produce the agent's id…
+        for name in ["Agente", "cesar--agente", "Cesar Agente", "cesar agente"] {
+            assert_ne!(slug(name), AGENT_ID);
+        }
+        // …and a user's own "Agente" profile (id `agente`) is kept as a normal profile.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let mut p = Profiles::default_set();
+        let id = p
+            .create("Agente", "#30D158", SearchEngine::DuckDuckGo, BlockLevel::Standard)
+            .unwrap();
+        assert_eq!(id, "agente");
+        p.save(&path).unwrap();
+        assert!(Profiles::load(&path).get("agente").is_some());
+        assert!(crate::profile::profile_paths(dir.path(), dir.path(), AGENT_ID).is_ok());
     }
 
     #[test]

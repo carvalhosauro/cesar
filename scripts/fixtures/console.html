@@ -1,0 +1,9 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fixture console</title></head>
+<body><p>console e rede</p>
+<script>
+console.log("olá do fixture", {n: 1});
+console.warn("cuidado");
+setTimeout(() => { throw new Error("falhou de propósito"); }, 10);
+fetch("https://example.com/nao-existe-404").catch(() => {});
+</script></body></html>
