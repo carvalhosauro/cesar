@@ -26,7 +26,9 @@ O toolchain vem do `rust-toolchain.toml`. Se o shell exporta `RUSTUP_TOOLCHAIN`,
 | pre-push | lints | `cargo clippy --all-targets -- -D warnings` |
 | | testes | `cargo test` |
 | | deps não usadas | `cargo machete` |
-| CI | tudo acima + cargo-deny | `.github/workflows/` |
+| CI (`ci.yml`) | fmt, clippy, testes, cargo-deny | |
+| CI (`quality.yml`) | scripts acima, commits, typos, machete, shellcheck, actionlint, zizmor, gitleaks, relatório de complexidade | |
+| CI (`deep-tests.yml`) | cobertura do núcleo ≥ 93%, mutantes nas linhas alteradas, duplicação ≤ 1% | `cargo llvm-cov`, `cargo mutants --in-diff`, `jscpd` |
 
 ## Regras
 
@@ -35,3 +37,10 @@ O toolchain vem do `rust-toolchain.toml`. Se o shell exporta `RUSTUP_TOOLCHAIN`,
 - **Funções:** até 80 linhas e complexidade cognitiva 15 (`clippy.toml`). As funções antigas que passam disso têm `#[expect(clippy::too_many_lines, reason = ...)]` e devem ser quebradas quando forem mexidas.
 - **Exceções:** `#[expect(lint, reason = "...")]`, nunca `#[allow]`. `unwrap`/`expect`/`panic` fora de teste exigem esse `expect` com o motivo.
 - **Emergência:** `LEFTHOOK=0 git commit ...` pula os hooks. O CI roda as mesmas checagens.
+
+## Testes profundos (núcleo puro, sem UI)
+
+- **Cobertura:** piso de 93% de linhas (era 94,7% quando o guardrail entrou). Só sobe.
+- **Mutantes:** o `cargo mutants` altera as linhas mudadas na PR (troca `>` por `>=`, `&&` por `||`, corpo por `Default::default()`…). Se os testes continuam passando, falta teste. Os equivalentes ficam em `exclude_re` no `.cargo/mutants.toml`, com o motivo.
+  Rodar local: `TMPDIR=~/.cache/mutants cargo mutants -f src/arquivo.rs` (o `/tmp` em tmpfs não comporta as cópias do build).
+- **Duplicação:** `npx jscpd@5.4.3`, config em `.jscpd.json`.

@@ -1,0 +1,9 @@
+{
+  "path": ["src"],
+  "format": ["rust"],
+  "minLines": 10,
+  "minTokens": 70,
+  "threshold": 1,
+  "reporters": ["consoleFull"],
+  "absolute": false
+}
