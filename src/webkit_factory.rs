@@ -57,6 +57,18 @@ impl WebKitFactory {
         self.filter.replace(Some(filter));
     }
 
+    /// A page opened by `parent` (target=_blank, window.open): shares its process and
+    /// keeps the opener link, so login popups can talk back to the page.
+    pub fn create_related(&self, parent: &webkit6::WebView) -> webkit6::WebView {
+        let view = webkit6::WebView::builder().related_view(parent).build();
+        if let (Some(filter), Some(ucm)) = (self.filter.borrow().as_ref(), view.user_content_manager()) {
+            ucm.add_filter(filter);
+        }
+        view.set_hexpand(true);
+        view.set_vexpand(true);
+        view
+    }
+
     /// Favicons of pages visited with this profile (also for tabs not loaded yet).
     pub fn favicon_database(&self) -> Option<webkit6::FaviconDatabase> {
         self.session.website_data_manager().and_then(|m| m.favicon_database())

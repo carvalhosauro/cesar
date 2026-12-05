@@ -138,6 +138,22 @@ impl Sidebar {
         id
     }
 
+    /// Opens a tab at the top of the loose tabs without switching to it.
+    pub fn open_in_background(&mut self, url: &str) -> TabId {
+        let id = TabId(self.next());
+        self.tabs.insert(
+            id,
+            Tab {
+                id,
+                url: url.to_string(),
+                title: String::new(),
+            },
+        );
+        self.loose.insert(0, id);
+        self.recent.push(id);
+        id
+    }
+
     pub fn add_folder(&mut self, name: &str) -> FolderId {
         let id = FolderId(self.next());
         self.folders.push(Folder {
@@ -700,6 +716,16 @@ mod tests {
         assert_eq!(s.folders().len(), 1);
         assert_eq!(s.folders()[0].tabs, vec![a]);
         assert!(s.loose().is_empty());
+    }
+
+    #[test]
+    fn background_tab_goes_on_top_without_activating() {
+        let mut s = Sidebar::new();
+        let a = s.new_tab("a");
+        let b = s.open_in_background("b");
+        assert_eq!(s.loose(), &[b, a]);
+        assert_eq!(s.active(), Some(a));
+        assert_eq!(s.recent_order(), vec![a, b]);
     }
 
     #[test]

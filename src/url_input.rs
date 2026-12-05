@@ -54,6 +54,27 @@ pub fn normalize_input(input: &str, engine: SearchEngine) -> Option<String> {
     Some(engine.search_url(text))
 }
 
+/// Second-level labels used under country TLDs (`co.uk`, `com.br`…).
+const SECOND_LEVEL: [&str; 7] = ["co", "com", "net", "org", "gov", "edu", "ac"];
+
+/// The site a URL belongs to (approximate registrable domain): the last two host
+/// labels, or three under country second levels like `co.uk` / `com.br`.
+/// `None` for URLs without a host (about:, file:).
+pub fn site_key(url: &str) -> Option<String> {
+    let host = Url::parse(url).ok()?.host_str()?.to_ascii_lowercase();
+    if host.parse::<IpAddr>().is_ok() || !host.contains('.') {
+        return Some(host);
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let n = labels.len();
+    let take = if n >= 3 && labels[n - 1].len() == 2 && SECOND_LEVEL.contains(&labels[n - 2]) {
+        3
+    } else {
+        2
+    };
+    Some(labels[n.saturating_sub(take)..].join("."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,6 +92,16 @@ mod tests {
         );
         assert_eq!(normalize_input("about:blank", d).unwrap(), "about:blank");
         assert_eq!(normalize_input("   ", d), None);
+    }
+
+    #[test]
+    fn site_key_is_the_base_domain() {
+        assert_eq!(site_key("https://mail.google.com/mail/u/0"), Some("google.com".into()));
+        assert_eq!(site_key("https://accounts.google.com/x"), Some("google.com".into()));
+        assert_eq!(site_key("https://www.bbc.co.uk/news"), Some("bbc.co.uk".into()));
+        assert_eq!(site_key("https://shop.example.com.br/a"), Some("example.com.br".into()));
+        assert_eq!(site_key("http://localhost:8080/"), Some("localhost".into()));
+        assert_eq!(site_key("about:blank"), None);
     }
 
     #[test]

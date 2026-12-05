@@ -16,11 +16,12 @@ use crate::model::{FolderId, Sidebar, TabId};
 use crate::profile::profile_paths;
 use crate::sleep::{AwakeTab, SleepPolicy, tabs_to_sleep};
 use crate::store::Store;
-use crate::url_input::{SearchEngine, normalize_input};
+use crate::url_input::{SearchEngine, normalize_input, site_key};
 use crate::webkit_factory::WebKitFactory;
 
 const DEFAULT_PROFILE: &str = "pessoal";
 const EMPTY_PAGE: &str = "empty";
+const MIDDLE_BUTTON: u32 = 2;
 /// Icon name of the app (menu, panel launcher; hicolor `app.cesar.Cesar.png`).
 pub const APP_ICON: &str = "app.cesar.Cesar";
 /// Icon the window itself reports (Alt+Tab switcher); hicolor `app.cesar.Cesar.Window.png`.
@@ -71,6 +72,8 @@ struct Inner {
     /// Favicons by tab, and tabs whose favicon was already asked from the database.
     icons: RefCell<Icons>,
     icons_requested: RefCell<std::collections::HashSet<TabId>>,
+    /// Site each known favicon belongs to: kept while the tab stays on that site.
+    icon_sites: RefCell<std::collections::HashMap<TabId, Option<String>>>,
     /// Ctrl+Tab in progress: the recent-order snapshot and the position reached.
     tab_cycle: RefCell<Option<(Vec<TabId>, usize)>>,
     /// The open right-click menu, parented to the sidebar.
@@ -155,6 +158,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             render_pending: Cell::new(false),
             icons: RefCell::new(Icons::new()),
             icons_requested: RefCell::new(std::collections::HashSet::new()),
+            icon_sites: RefCell::new(std::collections::HashMap::new()),
             tab_cycle: RefCell::new(None),
             menu: RefCell::new(None),
             last_used: RefCell::new(std::collections::HashMap::new()),
@@ -853,6 +857,9 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
         if let Some(inner) = weak.upgrade() {
             let changed = v.uri().is_some_and(|uri| inner.sidebar.borrow_mut().set_url(id, &uri));
             if changed {
+                forget_icon_if_site_changed(&inner, id, v.uri().and_then(|u| site_key(&u)));
+            }
+            if changed {
                 request_render(&inner);
                 schedule_save(&inner);
             }
@@ -879,13 +886,68 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
             }
         });
     }
+    // Ctrl+click or middle click on a link: open it in a background tab.
+    let weak = Rc::downgrade(inner);
+    view.connect_decide_policy(move |_, decision, kind| {
+        if kind != webkit6::PolicyDecisionType::NavigationAction {
+            return false;
+        }
+        let Some(nav) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>() else {
+            return false;
+        };
+        let Some(action) = nav.navigation_action() else {
+            return false;
+        };
+        let ctrl = action.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
+        let middle = action.mouse_button() == MIDDLE_BUTTON;
+        if action.navigation_type() != webkit6::NavigationType::LinkClicked || !(ctrl || middle) {
+            return false;
+        }
+        let (Some(inner), Some(uri)) = (weak.upgrade(), action.request().and_then(|r| r.uri())) else {
+            return false;
+        };
+        decision.ignore();
+        inner.sidebar.borrow_mut().open_in_background(&uri);
+        request_render(&inner);
+        schedule_save(&inner);
+        true
+    });
+    // target=_blank, window.open, "open in new window": a new foreground tab whose page
+    // stays related to its opener.
+    let weak = Rc::downgrade(inner);
+    view.connect_create(move |opener, action| {
+        let inner = weak.upgrade()?;
+        let uri = action
+            .request()
+            .and_then(|r| r.uri())
+            .map(|u| u.to_string())
+            .unwrap_or_default();
+        let id = inner.sidebar.borrow_mut().new_tab(&uri);
+        let related = inner.engine.borrow().factory().create_related(opener);
+        inner.engine.borrow_mut().adopt(id, related.clone());
+        inner.stack.add_named(&related, Some(&format!("tab-{}", id.0)));
+        connect_view(&inner, id, &related);
+        let weak = Rc::downgrade(&inner);
+        gtk::glib::idle_add_local_once(move || {
+            if let Some(inner) = weak.upgrade() {
+                refresh(&inner);
+            }
+        });
+        Some(related.upcast())
+    });
     let weak = Rc::downgrade(inner);
     view.connect_favicon_notify(move |v| {
         if let Some(inner) = weak.upgrade() {
+            let site = v.uri().and_then(|u| site_key(&u));
             match v.favicon() {
-                Some(texture) => inner.icons.borrow_mut().insert(id, texture),
-                None => inner.icons.borrow_mut().remove(&id),
-            };
+                Some(texture) => {
+                    inner.icons.borrow_mut().insert(id, texture);
+                    inner.icon_sites.borrow_mut().insert(id, site);
+                }
+                // WebKit clears the favicon when a navigation starts; keep ours while
+                // the tab stays on the same site.
+                None => forget_icon_if_site_changed(&inner, id, site),
+            }
             request_render(&inner);
         }
     });
@@ -928,6 +990,17 @@ fn toggle_fold(inner: &Shared) {
     });
 }
 
+/// Drops a tab's favicon when it now shows another site, so the new site's icon is
+/// looked up; on the same site the current icon stays.
+fn forget_icon_if_site_changed(inner: &Shared, id: TabId, site: Option<String>) {
+    let same = inner.icon_sites.borrow().get(&id).is_some_and(|known| *known == site);
+    if !same {
+        inner.icons.borrow_mut().remove(&id);
+        inner.icon_sites.borrow_mut().remove(&id);
+        inner.icons_requested.borrow_mut().remove(&id);
+    }
+}
+
 /// Asks the favicon database (once per tab) for icons of tabs that have none yet,
 /// e.g. restored tabs that are not loaded.
 fn request_missing_icons(inner: &Shared) {
@@ -946,9 +1019,11 @@ fn request_missing_icons(inner: &Shared) {
     };
     for (id, url) in wanted {
         let weak = Rc::downgrade(inner);
+        let url_for_site = url.clone();
         db.favicon(&url, None::<&gtk::gio::Cancellable>, move |result| {
             if let (Some(inner), Ok(texture)) = (weak.upgrade(), result) {
                 inner.icons.borrow_mut().insert(id, texture);
+                inner.icon_sites.borrow_mut().insert(id, site_key(&url_for_site));
                 request_render(&inner);
             }
         });

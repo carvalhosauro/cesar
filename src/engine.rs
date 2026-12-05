@@ -41,6 +41,11 @@ impl<F: ViewFactory> Engine<F> {
         &self.factory
     }
 
+    /// Registers a view created elsewhere (e.g. a page opened by another page) for `id`.
+    pub fn adopt(&mut self, id: TabId, view: F::View) {
+        self.views.insert(id, view);
+    }
+
     pub fn drop_view(&mut self, id: TabId) -> Option<F::View> {
         self.views.remove(&id)
     }
