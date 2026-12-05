@@ -74,6 +74,10 @@ pub enum Call {
     /// In-app performance counters (turns them on); does not open the agent window.
     PerfStats {
         reset: bool,
+        /// Renders the agent window's page frame offscreen this many times and times it.
+        frames: u32,
+        /// Returns a PNG of the offscreen frame.
+        picture: bool,
     },
 }
 
@@ -176,8 +180,8 @@ fn page_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "perf_stats",
-            description: "Cesar's own performance counters (sidebar redraws, session saves, frame times, startup) and its PID; reset:true clears them.",
-            schema: json!({"type": "object", "properties": {"reset": {"type": "boolean"}}}),
+            description: "Cesar's own performance counters (sidebar redraws, session saves, frame times, startup) and its PID; reset:true clears them. frames:N renders the agent window's page frame offscreen N times (max 600) and times it; picture:true returns that frame as PNG.",
+            schema: json!({"type": "object", "properties": {"reset": {"type": "boolean"}, "frames": {"type": "integer"}, "picture": {"type": "boolean"}}}),
         },
     ]
 }
@@ -208,6 +212,20 @@ fn req_str(args: &Value, key: &str) -> Result<String, String> {
 
 fn flag(args: &Value, key: &str) -> bool {
     args.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Upper bound of `perf_stats` `frames`: each one is a synchronous render on the UI thread.
+const MAX_PERF_FRAMES: u64 = 600;
+
+fn parse_perf_stats(args: &Value) -> Call {
+    Call::PerfStats {
+        reset: flag(args, "reset"),
+        frames: args
+            .get("frames")
+            .and_then(Value::as_u64)
+            .map_or(0, |n| n.min(MAX_PERF_FRAMES) as u32),
+        picture: flag(args, "picture"),
+    }
 }
 
 pub fn parse_call(name: &str, args: &Value) -> Result<Call, String> {
@@ -283,9 +301,7 @@ pub fn parse_call(name: &str, args: &Value) -> Result<Call, String> {
             tab,
             clear: flag(args, "clear"),
         },
-        "perf_stats" => Call::PerfStats {
-            reset: flag(args, "reset"),
-        },
+        "perf_stats" => parse_perf_stats(args),
         other => return Err(format!("unknown tool `{other}`")),
     })
 }
@@ -326,14 +342,25 @@ mod tests {
 
     #[test]
     fn parse_perf_stats() {
+        let plain = Call::PerfStats {
+            reset: false,
+            frames: 0,
+            picture: false,
+        };
+        assert_eq!(parse_call("perf_stats", &json!({})), Ok(plain));
         assert_eq!(
-            parse_call("perf_stats", &json!({})),
-            Ok(Call::PerfStats { reset: false })
+            parse_call("perf_stats", &json!({"reset": true, "frames": 30, "picture": true})),
+            Ok(Call::PerfStats {
+                reset: true,
+                frames: 30,
+                picture: true
+            })
         );
-        assert_eq!(
-            parse_call("perf_stats", &json!({"reset": true})),
-            Ok(Call::PerfStats { reset: true })
-        );
+        // At most 600 frames: a typo must not freeze the app for minutes.
+        assert!(matches!(
+            parse_call("perf_stats", &json!({"frames": 100_000})),
+            Ok(Call::PerfStats { frames: 600, .. })
+        ));
     }
 
     #[test]

@@ -5,6 +5,7 @@ use super::*;
 use crate::agent::protocol::{Content, Reply};
 use crate::agent::tools::{Call, NavTarget};
 
+mod frames;
 mod page;
 pub(super) use page::*;
 thread_local! {
@@ -101,10 +102,34 @@ fn perf_reply(reset: bool) -> Reply {
     text_reply(v.to_string())
 }
 
+/// `perf_stats` with `frames`/`picture`: the counters plus offscreen renders of the page frame.
+fn perf_frames_reply(inner: &Shared, reset: bool, frames: u32, picture: bool) -> Reply {
+    let Reply::Ok(mut content) = perf_reply(reset) else {
+        return Reply::Err("contadores indisponíveis".into());
+    };
+    match frames::render_frames(inner, frames, picture) {
+        Ok((json, png)) => {
+            content.push(Content::text(json.to_string()));
+            if let Some(png) = png {
+                content.push(Content::Image {
+                    png_base64: crate::agent::base64::encode(&png),
+                });
+            }
+            Reply::Ok(content)
+        }
+        Err(e) => Reply::Err(e),
+    }
+}
+
 /// Runs one tool call from the agent socket; `done` gets exactly one reply.
 pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn FnOnce(Reply)>) {
     // Measuring must not change what is measured: no agent window for perf_stats.
-    if let Call::PerfStats { reset } = call {
+    if let Call::PerfStats {
+        reset,
+        frames: 0,
+        picture: false,
+    } = call
+    {
         return reply(perf_reply(reset));
     }
     let inner = agent_window(app);
@@ -114,7 +139,7 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
         return;
     }
     match call {
-        Call::PerfStats { reset } => done.send(perf_reply(reset)),
+        Call::PerfStats { reset, frames, picture } => done.send(perf_frames_reply(&inner, reset, frames, picture)),
         Call::TabsList | Call::TabOpen { .. } | Call::TabClose { .. } | Call::Navigate { .. } => {
             tab_dispatch(&inner, call, done);
         }
