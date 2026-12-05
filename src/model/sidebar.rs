@@ -248,6 +248,10 @@ impl Sidebar {
     }
 
     /// Archives every loose tab except `keep`. Returns how many were archived.
+    #[expect(
+        clippy::expect_used,
+        reason = "every id in the sidebar order is a key of `tabs` (model invariant)"
+    )]
     pub fn close_others(&mut self, keep: TabId) -> usize {
         let previous = self.active;
         let others: Vec<(usize, TabId)> = self
@@ -307,6 +311,10 @@ impl Sidebar {
         self.recent.insert(0, id);
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "every id in the sidebar order is a key of `tabs` (model invariant)"
+    )]
     pub fn close(&mut self, id: TabId) -> bool {
         if !self.tabs.contains_key(&id) {
             return false;
@@ -355,6 +363,10 @@ impl Sidebar {
     }
 
     /// Archives every loose tab. Returns how many were archived.
+    #[expect(
+        clippy::expect_used,
+        reason = "every id in the sidebar order is a key of `tabs` (model invariant)"
+    )]
     pub fn clear_loose(&mut self) -> usize {
         let n = self.loose.len();
         if n == 0 {

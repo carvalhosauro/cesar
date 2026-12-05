@@ -59,6 +59,10 @@ fn day_label(at: i64) -> String {
 }
 
 impl HistoryPanel {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pre-guardrail baseline; split when this function is next changed"
+    )]
     pub fn new(
         provider: impl Fn(&str) -> Vec<HistoryEntry> + 'static,
         on_open: impl Fn(String) + 'static,
@@ -257,6 +261,10 @@ impl HistoryPanel {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pre-guardrail baseline; split when this function is next changed"
+    )]
     pub fn refresh(&self) {
         let entries = (self.provider)(self.search.text().trim());
         while let Some(c) = self.list.first_child() {

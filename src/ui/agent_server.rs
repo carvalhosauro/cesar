@@ -86,12 +86,9 @@ fn read_next(
 ) {
     let input2 = input.clone();
     input.read_line_utf8_async(glib::Priority::DEFAULT, gio::Cancellable::NONE, move |result| {
-        let line = match result {
-            Ok(Some(line)) => line,
-            _ => {
-                let _ = connection.close(gio::Cancellable::NONE);
-                return;
-            }
+        let Ok(Some(line)) = result else {
+            let _ = connection.close(gio::Cancellable::NONE);
+            return;
         };
         let Some(app_strong) = app.upgrade() else { return };
         let request: Request = match serde_json::from_str(line.trim()) {

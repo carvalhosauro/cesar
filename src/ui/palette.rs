@@ -421,10 +421,7 @@ impl Palette {
                 img.set_pixel_size(18);
                 row.append(&img);
             } else {
-                row.append(&gtk::Image::from_icon_name(match item.pick {
-                    PalettePick::Command(_) => "cesar-search",
-                    _ => "cesar-search",
-                }));
+                row.append(&gtk::Image::from_icon_name("cesar-search"));
             }
             row.append(
                 &gtk::Label::builder()

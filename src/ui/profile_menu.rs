@@ -354,6 +354,10 @@ impl ProfileMenu {
         self.select(self.state.selected.get().min(n.saturating_sub(1)));
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pre-guardrail baseline; split when this function is next changed"
+    )]
     fn row(&self, item: &MenuRow, index: usize) -> SquircleBin {
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)

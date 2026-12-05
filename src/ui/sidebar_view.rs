@@ -174,6 +174,10 @@ fn favicon(tab: &Tab, size: i32, letter_class: &str, icon: Option<&gdk::Texture>
 }
 
 impl SidebarView {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pre-guardrail baseline; split when this function is next changed"
+    )]
     pub fn new(on_action: impl Fn(SidebarAction) + 'static) -> Self {
         let on_action: OnAction = Rc::new(on_action);
         let root = gtk::Box::builder()
@@ -309,7 +313,7 @@ impl SidebarView {
     }
 
     /// Makes `widget` draggable, carrying the tab id.
-    fn drag_source(&self, widget: &impl IsA<gtk::Widget>, id: TabId) {
+    fn drag_source(widget: &impl IsA<gtk::Widget>, id: TabId) {
         let source = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();
         source.connect_prepare(move |_, _, _| Some(gdk::ContentProvider::for_value(&id.0.to_value())));
         let w = widget.as_ref().downgrade();
@@ -623,7 +627,7 @@ impl SidebarView {
             emit(&self.on_action, &unpin, move || SidebarAction::Unpin(id));
             overlay.add_overlay(&unpin);
             self.on_right_click(&overlay, MenuTarget::Pin(id));
-            self.drag_source(&overlay, id);
+            Self::drag_source(&overlay, id);
             self.drop_target(&overlay, Place::Pin(i));
             grid.attach(&overlay, i as i32 % cols, i as i32 / cols, 1, 1);
         }
@@ -641,6 +645,10 @@ impl SidebarView {
         grid.upcast()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pre-guardrail baseline; split when this function is next changed"
+    )]
     fn folder(&self, s: &Sidebar, f: &Folder, active: Option<TabId>, folded: bool, icons: &Icons) -> gtk::Widget {
         let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let header = gtk::Box::builder()
@@ -935,6 +943,10 @@ impl SidebarView {
     }
 
     /// `place` is where this row sits: a tab dropped on it goes there.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pre-guardrail baseline; split when this function is next changed"
+    )]
     fn tab_row(&self, tab: &Tab, is_active: bool, folded: bool, icons: &Icons, place: Place) -> gtk::Widget {
         let id = tab.id;
         let row = gtk::Box::builder()
@@ -1027,7 +1039,7 @@ impl SidebarView {
             }
         });
         bin.add_controller(middle);
-        self.drag_source(&bin, id);
+        Self::drag_source(&bin, id);
         self.drop_target(&bin, place);
         self.arrive(id, bin, is_active)
     }

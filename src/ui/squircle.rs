@@ -126,8 +126,7 @@ mod tests {
 
     fn end_point(s: &Seg) -> Pt {
         match *s {
-            Seg::MoveTo(p) | Seg::LineTo(p) => p,
-            Seg::CubicTo(_, _, p) => p,
+            Seg::MoveTo(p) | Seg::LineTo(p) | Seg::CubicTo(_, _, p) => p,
             Seg::ArcTo { to, .. } => to,
         }
     }
@@ -190,9 +189,8 @@ mod tests {
     fn path_is_closed_and_inside_bounds() {
         for &(w, h, r) in &[(100.0, 60.0, 14.0), (20.0, 20.0, 50.0), (300.0, 40.0, 16.0)] {
             let s = squircle(w, h, r, CORNER_SMOOTHING);
-            let first = match s[0] {
-                Seg::MoveTo(p) => p,
-                _ => panic!("must start with MoveTo"),
+            let Seg::MoveTo(first) = s[0] else {
+                panic!("must start with MoveTo")
             };
             assert!(dist(first, end_point(s.last().unwrap())) < 1e-9);
             assert!(

@@ -99,6 +99,10 @@ fn segmented(labels: &[&str]) -> (gtk::Box, Vec<gtk::ToggleButton>) {
 }
 
 impl ProfileForm {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pre-guardrail baseline; split when this function is next changed"
+    )]
     pub fn new(on_done: impl Fn(FormResult) + 'static) -> ProfileForm {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)

@@ -31,6 +31,7 @@ fn profiles_file() -> std::path::PathBuf {
 }
 
 /// Paths, session store and saved sidebar of a profile.
+#[expect(clippy::expect_used, reason = "DEFAULT_ID is a constant valid id")]
 fn open_profile(id: &str) -> (crate::profile::ProfilePaths, Option<Store>, Sidebar) {
     let paths = profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), id)
         .or_else(|_| profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), DEFAULT_ID))
@@ -180,6 +181,10 @@ struct Seed {
     filter: Option<webkit6::UserContentFilter>,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "pre-guardrail baseline; split when this function is next changed"
+)]
 fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::ApplicationWindow {
     let incognito = kind == WindowKind::Incognito;
     let agent = kind == WindowKind::Agent;
@@ -500,6 +505,10 @@ fn load_css() {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "pre-guardrail baseline; split when this function is next changed"
+)]
 fn install_shortcuts(inner: &Shared) {
     let controller = gtk::ShortcutController::new();
     controller.set_scope(gtk::ShortcutScope::Global);
@@ -691,6 +700,10 @@ fn handle_active(inner: &Shared, op: ActiveOp) {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "pre-guardrail baseline; split when this function is next changed"
+)]
 fn handle(inner: &Shared, action: SidebarAction) {
     if modal_open(inner) {
         return;
@@ -709,8 +722,12 @@ fn handle(inner: &Shared, action: SidebarAction) {
             }
         }
         // Incognito keeps no pins or folders (spec §6.8).
-        SidebarAction::Pin(_) if incognito => return,
-        SidebarAction::Move(_, crate::model::Place::Pin(_) | crate::model::Place::Folder(..)) if incognito => return,
+        SidebarAction::Pin(_)
+        | SidebarAction::Move(_, crate::model::Place::Pin(_) | crate::model::Place::Folder(..))
+            if incognito =>
+        {
+            return;
+        }
         SidebarAction::Pin(id) => {
             if inner.sidebar.borrow_mut().pin(id) {
                 toast(inner, "Aba fixada");
@@ -806,6 +823,10 @@ fn menu_item(label: &str, action: &str, target: gtk::glib::Variant, accel: Optio
 }
 
 /// Right-click menu for a tab, pin or folder.
+#[expect(
+    clippy::too_many_lines,
+    reason = "pre-guardrail baseline; split when this function is next changed"
+)]
 fn show_menu(inner: &Shared, target: MenuTarget, x: f64, y: f64) {
     use gtk::glib::variant::ToVariant;
     let menu = gtk::gio::Menu::new();
@@ -900,13 +921,17 @@ fn show_menu(inner: &Shared, target: MenuTarget, x: f64, y: f64) {
 }
 
 /// Actions behind the right-click menus (`cesar.*`, tab/folder id as parameter).
+#[expect(
+    clippy::too_many_lines,
+    reason = "pre-guardrail baseline; split when this function is next changed"
+)]
 fn install_menu_actions(inner: &Shared) {
     let group = gtk::gio::SimpleActionGroup::new();
     let tab_action = |name: &str, run: fn(&Shared, TabId)| {
         let action = gtk::gio::SimpleAction::new(name, Some(gtk::glib::VariantTy::UINT64));
         let weak = Rc::downgrade(inner);
         action.connect_activate(move |_, param| {
-            if let (Some(inner), Some(id)) = (weak.upgrade(), param.and_then(|p| p.get::<u64>())) {
+            if let (Some(inner), Some(id)) = (weak.upgrade(), param.and_then(gtk::glib::Variant::get::<u64>)) {
                 run(&inner, TabId(id));
             }
         });
@@ -963,7 +988,7 @@ fn install_menu_actions(inner: &Shared) {
         let action = gtk::gio::SimpleAction::new(name, Some(gtk::glib::VariantTy::UINT64));
         let weak = Rc::downgrade(inner);
         action.connect_activate(move |_, param| {
-            if let (Some(inner), Some(id)) = (weak.upgrade(), param.and_then(|p| p.get::<u64>())) {
+            if let (Some(inner), Some(id)) = (weak.upgrade(), param.and_then(gtk::glib::Variant::get::<u64>)) {
                 run(&inner, FolderId(id));
             }
         });
@@ -988,11 +1013,15 @@ fn install_menu_actions(inner: &Shared) {
         }
         refresh(i);
     });
-    let move_action =
-        gtk::gio::SimpleAction::new("move-to-folder", Some(&gtk::glib::VariantType::new("(tt)").unwrap()));
+    let move_action = gtk::gio::SimpleAction::new(
+        "move-to-folder",
+        Some(&<(u64, u64) as gtk::glib::variant::StaticVariantType>::static_variant_type()),
+    );
     let weak = Rc::downgrade(inner);
     move_action.connect_activate(move |_, param| {
-        if let (Some(inner), Some((tab, folder))) = (weak.upgrade(), param.and_then(|p| p.get::<(u64, u64)>())) {
+        if let (Some(inner), Some((tab, folder))) =
+            (weak.upgrade(), param.and_then(gtk::glib::Variant::get::<(u64, u64)>))
+        {
             if inner.sidebar.borrow_mut().move_to_folder(TabId(tab), FolderId(folder)) {
                 let name = inner
                     .sidebar
@@ -1033,6 +1062,10 @@ fn ask_folder_name(inner: &Shared, id: FolderId, current: &str) {
 }
 
 /// Rows for the palette: commands, or the ranked search (address/web, tabs, history).
+#[expect(
+    clippy::too_many_lines,
+    reason = "pre-guardrail baseline; split when this function is next changed"
+)]
 fn palette_items(inner: &Shared, mode: PaletteMode, query: &str) -> Vec<PaletteItem> {
     if mode == PaletteMode::Commands {
         return crate::commands::filter(query)
@@ -1271,7 +1304,7 @@ fn cycle_recent(inner: &Shared, step: isize) {
             }
             *cycle = Some((order, 0));
         }
-        let (order, pos) = cycle.as_mut().expect("cycle set above");
+        let Some((order, pos)) = cycle.as_mut() else { return };
         *pos = (*pos as isize + step).rem_euclid(order.len() as isize) as usize;
         order[*pos]
     };
@@ -1405,7 +1438,10 @@ fn apply_filter(inner: &Shared, filter: webkit6::UserContentFilter) {
     engine.factory().set_filter(filter.clone());
     let on = engine.factory().blocking();
     for id in engine.ids() {
-        if let Some(ucm) = engine.view(id).and_then(|v| v.user_content_manager()) {
+        if let Some(ucm) = engine
+            .view(id)
+            .and_then(webkit6::prelude::WebViewExt::user_content_manager)
+        {
             ucm.remove_all_filters();
             if on {
                 ucm.add_filter(&filter);
@@ -1453,7 +1489,7 @@ fn switch_profile(inner: &Shared, id: &str) {
     inner.profile.replace(profile.clone());
     {
         let mut profiles = inner.profiles.borrow_mut();
-        profiles.last = profile.id.clone();
+        profiles.last.clone_from(&profile.id);
         let _ = profiles.save(&profiles_file());
     }
     apply_accent(inner);
@@ -1587,7 +1623,6 @@ fn form_done(inner: &Shared, result: FormResult) {
 }
 
 /// Paints the profile colour on the sidebar accents and the load bar.
-
 fn apply_accent(inner: &Shared) {
     if inner.kind == WindowKind::Agent {
         inner
@@ -1625,7 +1660,9 @@ fn sleep_idle_tabs(inner: &Shared) {
             .map(|id| AwakeTab {
                 id,
                 last_used: last_used.get(&id).copied().unwrap_or(now),
-                playing_audio: engine.view(id).is_some_and(|v| v.is_playing_audio()),
+                playing_audio: engine
+                    .view(id)
+                    .is_some_and(webkit6::prelude::WebViewExt::is_playing_audio),
             })
             .collect()
     };
@@ -1644,6 +1681,10 @@ fn owns(inner: &Shared, id: TabId, view: &webkit6::WebView) -> bool {
     inner.engine.borrow().view(id) == Some(view)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "pre-guardrail baseline; split when this function is next changed"
+)]
 fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
     if inner.kind == WindowKind::Agent {
         log_requests(inner, id, view);
@@ -1989,7 +2030,17 @@ fn text_reply(t: impl Into<String>) -> Reply {
     Reply::Ok(vec![Content::text(t)])
 }
 
+/// `s` as a JavaScript string literal (JSON-quoted).
+#[expect(clippy::expect_used, reason = "serializing a str to JSON cannot fail")]
+fn js_string(s: &str) -> String {
+    serde_json::to_string(s).expect("str serializes")
+}
+
 /// The agent window, opened (without stealing focus from a user window) if needed.
+#[expect(
+    clippy::expect_used,
+    reason = "build() registers the agent window in AGENT_WINDOW before returning"
+)]
 fn agent_window(app: &adw::Application) -> Shared {
     if let Some(inner) = AGENT_WINDOW.with(|w| w.borrow().upgrade()) {
         return inner;
@@ -2021,6 +2072,10 @@ fn agent_tab(inner: &Shared, tab: Option<u64>) -> Result<TabId, String> {
 }
 
 /// Runs one tool call from the agent socket; `done` gets exactly one reply.
+#[expect(
+    clippy::too_many_lines,
+    reason = "pre-guardrail baseline; split when this function is next changed"
+)]
 pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn FnOnce(Reply)>) {
     let inner = agent_window(app);
     let done = working_until_done(&inner, Done(Some(reply)));
@@ -2131,7 +2186,7 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
             text,
             submit,
         } => with_page(&inner, tab, done, move |inner, view, done| {
-            let text = serde_json::to_string(&text).expect("string");
+            let text = js_string(&text);
             point_then(inner, view, Some(r#ref), done, move |inner, view, done| {
                 act(inner, view, done, move |force: &str| {
                     format!("__cesar.type({ref}, {text}, {submit}, {force})")
@@ -2139,7 +2194,7 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
             });
         }),
         Call::PressKey { tab, key } => with_page(&inner, tab, done, move |inner, view, done| {
-            let key = serde_json::to_string(&key).expect("string");
+            let key = js_string(&key);
             act(inner, view, done, move |force: &str| {
                 format!("__cesar.key({key}, {force})")
             });
@@ -2396,7 +2451,7 @@ fn act(inner: &Shared, view: webkit6::WebView, done: Done, expr: impl Fn(&str) -
             ));
             let weak = Rc::downgrade(&inner);
             let v2 = v.clone();
-            let approved = serde_json::to_string(&host).expect("string");
+            let approved = js_string(&host);
             page_call(&v, &expr(&approved), move |r| match (r, weak.upgrade()) {
                 (Ok(value), _) if value.get("needsConfirm").is_some() => done.send(Reply::Err(
                     "O formulário mudou depois da sua permissão; nada foi enviado".into(),
@@ -2529,7 +2584,7 @@ fn point_then(
     let v = view.clone();
     page_call(&view, &format!("__cesar.point({r})"), move |res| {
         let wait = match res {
-            Ok(value) => value.get("waitMs").and_then(|w| w.as_u64()).unwrap_or(0),
+            Ok(value) => value.get("waitMs").and_then(serde_json::Value::as_u64).unwrap_or(0),
             Err(e) => return done.send(Reply::Err(e)),
         };
         gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(wait + 40), move || {

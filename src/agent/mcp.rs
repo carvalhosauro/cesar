@@ -9,6 +9,8 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// How long the bridge waits for Cesar's reply: longer than the 120 s confirmation
 /// plus a 30 s page load plus margins.
 pub const BRIDGE_TIMEOUT_SECS: u64 = 200;
+// Covers the longest call: confirmation wait + page load + cursor/settle margins.
+const _: () = assert!(BRIDGE_TIMEOUT_SECS >= 120 + 30 + 10);
 
 /// What the bridge does with one incoming line.
 #[derive(Debug)]
@@ -210,12 +212,6 @@ mod tests {
         assert_eq!(r["isError"], true);
         let t = r["content"][0]["text"].as_str().unwrap();
         assert!(t.contains("200 s") && t.contains("pode ter sido executada") && !t.contains("não está aberto"));
-    }
-
-    #[test]
-    fn bridge_timeout_covers_the_longest_call() {
-        // confirmation wait + page load + cursor/settle margins
-        assert!(BRIDGE_TIMEOUT_SECS >= 120 + 30 + 10);
     }
 
     #[test]

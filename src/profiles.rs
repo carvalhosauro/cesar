@@ -122,7 +122,7 @@ impl Profiles {
         }
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(".tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self).expect("profiles serialize"))?;
+        std::fs::write(&tmp, serde_json::to_string_pretty(self).map_err(std::io::Error::other)?)?;
         std::fs::rename(&tmp, path)
     }
 
@@ -135,7 +135,7 @@ impl Profiles {
         if self.get(&self.last).is_none()
             && let Some(first) = self.list.first()
         {
-            self.last = first.id.clone();
+            self.last.clone_from(&first.id);
         }
         self
     }
