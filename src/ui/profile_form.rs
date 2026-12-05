@@ -99,6 +99,10 @@ fn segmented(labels: &[&str]) -> (gtk::Box, Vec<gtk::ToggleButton>) {
 }
 
 impl ProfileForm {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pre-guardrail baseline; split when this function is next changed"
+    )]
     pub fn new(on_done: impl Fn(FormResult) + 'static) -> ProfileForm {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -117,7 +121,7 @@ impl ProfileForm {
         let title = gtk::Label::builder().xalign(0.0).css_classes(["history-title"]).build();
         col.append(&title);
 
-        let avatar = SquircleBin::new(AVATAR_SIZE as f64 / 2.0);
+        let avatar = SquircleBin::new(f64::from(AVATAR_SIZE) / 2.0);
         avatar.set_size_request(AVATAR_SIZE, AVATAR_SIZE);
         avatar.set_halign(gtk::Align::Center);
         let avatar_letter = gtk::Label::builder().css_classes(["avatar-letter"]).build();
@@ -135,7 +139,7 @@ impl ProfileForm {
             .build();
         let mut swatches = Vec::new();
         for (hex, label) in COLORS {
-            let ring = SquircleBin::new(SWATCH_SIZE as f64 / 2.0);
+            let ring = SquircleBin::new(f64::from(SWATCH_SIZE) / 2.0);
             ring.set_size_request(SWATCH_SIZE, SWATCH_SIZE);
             ring.set_child(Some(&color_dot(parse_color(hex), 20)));
             let b = gtk::Button::builder()
@@ -336,8 +340,7 @@ impl ProfileForm {
             .trim()
             .chars()
             .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_default();
+            .map_or_default(|c| c.to_uppercase().to_string());
         self.avatar_letter.set_label(&initial);
         self.submit.set_sensitive(!text.trim().is_empty());
     }
@@ -407,13 +410,12 @@ impl ProfileForm {
                 &self.root,
                 &graphene::Point::new(from.width() as f32 / 2.0, from.height() as f32 / 2.0),
             )
-            .map(|p| {
+            .map_or((0.0, 24.0), |p| {
                 (
-                    (p.x() - self.root.width() as f32 / 2.0) as f64,
-                    (p.y() - self.root.height() as f32 / 2.0) as f64,
+                    f64::from(p.x() - self.root.width() as f32 / 2.0),
+                    f64::from(p.y() - self.root.height() as f32 / 2.0),
                 )
-            })
-            .unwrap_or((0.0, 24.0));
+            });
         self.anim.set_from(offset);
         self.anim.set_progress(0.0);
         self.name.grab_focus();

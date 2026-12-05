@@ -47,7 +47,7 @@ mod tests {
         let t = Tab {
             id: TabId(1),
             url: "about:blank".into(),
-            title: "".into(),
+            title: String::new(),
         };
         assert_eq!(t.display_title(), "about:blank");
         let t = Tab {

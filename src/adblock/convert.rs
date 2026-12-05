@@ -119,6 +119,10 @@ pub fn convert(text: &str) -> Vec<Rule> {
     rules
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "Rule holds only strings and enums; serializing it cannot fail"
+)]
 pub fn to_json(rules: &[Rule]) -> String {
     serde_json::to_string(rules).expect("rules always serialize")
 }

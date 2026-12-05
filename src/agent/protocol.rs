@@ -42,6 +42,10 @@ pub struct ReplyLine {
 }
 
 /// JSON on one line, newline-terminated.
+#[expect(
+    clippy::expect_used,
+    reason = "protocol types have string keys only; serialization cannot fail"
+)]
 pub fn encode_line<T: Serialize>(v: &T) -> String {
     let mut s = serde_json::to_string(v).expect("serializable");
     s.push('\n');

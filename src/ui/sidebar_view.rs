@@ -162,8 +162,7 @@ fn favicon(tab: &Tab, size: i32, letter_class: &str, icon: Option<&gdk::Texture>
         .trim_start_matches("www.")
         .chars()
         .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_else(|| "·".into());
+        .map_or_else(|| "·".into(), |c| c.to_uppercase().to_string());
     let tile = SquircleBin::new(if size > 16 { 6.0 } else { FAVICON_RADIUS });
     tile.set_background(Some(tile_color(&host)));
     tile.set_size_request(size, size);
@@ -175,6 +174,10 @@ fn favicon(tab: &Tab, size: i32, letter_class: &str, icon: Option<&gdk::Texture>
 }
 
 impl SidebarView {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pre-guardrail baseline; split when this function is next changed"
+    )]
     pub fn new(on_action: impl Fn(SidebarAction) + 'static) -> Self {
         let on_action: OnAction = Rc::new(on_action);
         let root = gtk::Box::builder()
@@ -310,7 +313,7 @@ impl SidebarView {
     }
 
     /// Makes `widget` draggable, carrying the tab id.
-    fn drag_source(&self, widget: &impl IsA<gtk::Widget>, id: TabId) {
+    fn drag_source(widget: &impl IsA<gtk::Widget>, id: TabId) {
         let source = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();
         source.connect_prepare(move |_, _, _| Some(gdk::ContentProvider::for_value(&id.0.to_value())));
         let w = widget.as_ref().downgrade();
@@ -372,7 +375,7 @@ impl SidebarView {
             if let (Some(root), Some(source)) = (root.upgrade(), source.upgrade())
                 && let Some(p) = source.compute_point(&root, &gtk::graphene::Point::new(x as f32, y as f32))
             {
-                on(SidebarAction::ContextMenu(target, p.x() as f64, p.y() as f64));
+                on(SidebarAction::ContextMenu(target, f64::from(p.x()), f64::from(p.y())));
             }
         });
         widget.add_controller(gesture);
@@ -387,7 +390,7 @@ impl SidebarView {
                 c.set_width_request(v.round() as i32);
             }
         });
-        let anim = adw::TimedAnimation::new(&self.clip, from as f64, to as f64, FOLD_ANIMATION_MS, target);
+        let anim = adw::TimedAnimation::new(&self.clip, f64::from(from), f64::from(to), FOLD_ANIMATION_MS, target);
         anim.set_easing(adw::Easing::EaseOutCubic);
         anim.connect_done(move |_| on_done());
         anim.play();
@@ -624,7 +627,7 @@ impl SidebarView {
             emit(&self.on_action, &unpin, move || SidebarAction::Unpin(id));
             overlay.add_overlay(&unpin);
             self.on_right_click(&overlay, MenuTarget::Pin(id));
-            self.drag_source(&overlay, id);
+            Self::drag_source(&overlay, id);
             self.drop_target(&overlay, Place::Pin(i));
             grid.attach(&overlay, i as i32 % cols, i as i32 / cols, 1, 1);
         }
@@ -642,6 +645,10 @@ impl SidebarView {
         grid.upcast()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pre-guardrail baseline; split when this function is next changed"
+    )]
     fn folder(&self, s: &Sidebar, f: &Folder, active: Option<TabId>, folded: bool, icons: &Icons) -> gtk::Widget {
         let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let header = gtk::Box::builder()
@@ -936,6 +943,10 @@ impl SidebarView {
     }
 
     /// `place` is where this row sits: a tab dropped on it goes there.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pre-guardrail baseline; split when this function is next changed"
+    )]
     fn tab_row(&self, tab: &Tab, is_active: bool, folded: bool, icons: &Icons, place: Place) -> gtk::Widget {
         let id = tab.id;
         let row = gtk::Box::builder()
@@ -1021,14 +1032,14 @@ impl SidebarView {
         middle.connect_released(move |g, _, x, y| {
             let inside = g
                 .widget()
-                .is_some_and(|w| x >= 0.0 && y >= 0.0 && x < w.width() as f64 && y < w.height() as f64);
+                .is_some_and(|w| x >= 0.0 && y >= 0.0 && x < f64::from(w.width()) && y < f64::from(w.height()));
             if inside {
                 g.set_state(gtk::EventSequenceState::Claimed);
                 on(SidebarAction::Close(id));
             }
         });
         bin.add_controller(middle);
-        self.drag_source(&bin, id);
+        Self::drag_source(&bin, id);
         self.drop_target(&bin, place);
         self.arrive(id, bin, is_active)
     }
@@ -1048,7 +1059,12 @@ impl SidebarView {
             ms
         };
         // Resumes where the previous render left off.
-        let resume = |total: u32| ((elapsed as f64 / total as f64).min(1.0), total.saturating_sub(elapsed));
+        let resume = |total: u32| {
+            (
+                (f64::from(elapsed) / f64::from(total)).min(1.0),
+                total.saturating_sub(elapsed),
+            )
+        };
         let play = |widget: &gtk::Widget, from: f64, ms: u32, easing: adw::Easing, f: Box<dyn Fn(f64)>| {
             let a = adw::TimedAnimation::new(widget, from, 1.0, ms.max(1), adw::CallbackAnimationTarget::new(f));
             a.set_easing(easing);

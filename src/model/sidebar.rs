@@ -248,6 +248,10 @@ impl Sidebar {
     }
 
     /// Archives every loose tab except `keep`. Returns how many were archived.
+    #[expect(
+        clippy::expect_used,
+        reason = "every id in the sidebar order is a key of `tabs` (model invariant)"
+    )]
     pub fn close_others(&mut self, keep: TabId) -> usize {
         let previous = self.active;
         let others: Vec<(usize, TabId)> = self
@@ -307,6 +311,10 @@ impl Sidebar {
         self.recent.insert(0, id);
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "every id in the sidebar order is a key of `tabs` (model invariant)"
+    )]
     pub fn close(&mut self, id: TabId) -> bool {
         if !self.tabs.contains_key(&id) {
             return false;
@@ -355,6 +363,10 @@ impl Sidebar {
     }
 
     /// Archives every loose tab. Returns how many were archived.
+    #[expect(
+        clippy::expect_used,
+        reason = "every id in the sidebar order is a key of `tabs` (model invariant)"
+    )]
     pub fn clear_loose(&mut self) -> usize {
         let n = self.loose.len();
         if n == 0 {
@@ -671,7 +683,7 @@ mod tests {
         let t = |id| Tab {
             id: TabId(id),
             url: "u".into(),
-            title: "".into(),
+            title: String::new(),
         };
         let s = Sidebar::from_parts(vec![t(1), t(2)], vec![TabId(1)], vec![], vec![TabId(2)], Some(TabId(2)));
         assert_eq!(s.recent_order(), vec![TabId(2), TabId(1)]);
@@ -826,7 +838,7 @@ mod tests {
         let t = Tab {
             id: TabId(7),
             url: "u".into(),
-            title: "".into(),
+            title: String::new(),
         };
         let mut s = Sidebar::from_parts(vec![t], vec![], vec![], vec![TabId(7)], Some(TabId(7)));
         assert_eq!(s.new_tab("x"), TabId(8));

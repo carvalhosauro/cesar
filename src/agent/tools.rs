@@ -303,6 +303,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::cognitive_complexity, reason = "flat table of matches! assertions")]
     fn parse_call_accepts_valid() {
         assert!(matches!(
             parse_call("navigate", &json!({"url": "github.com"})),

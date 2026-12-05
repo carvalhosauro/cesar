@@ -344,7 +344,7 @@ impl Palette {
                 )?;
                 let cx = (self.root.width() as f32) / 2.0;
                 let cy = CARD_TOP as f32 + self.anim.height().max(120) as f32 / 2.0;
-                Some(((fc.x() - cx) as f64, (fc.y() - cy) as f64))
+                Some((f64::from(fc.x() - cx), f64::from(fc.y() - cy)))
             })
             .unwrap_or((0.0, -24.0));
         self.anim.imp().from.set(offset);
@@ -421,10 +421,7 @@ impl Palette {
                 img.set_pixel_size(18);
                 row.append(&img);
             } else {
-                row.append(&gtk::Image::from_icon_name(match item.pick {
-                    PalettePick::Command(_) => "cesar-search",
-                    _ => "cesar-search",
-                }));
+                row.append(&gtk::Image::from_icon_name("cesar-search"));
             }
             row.append(
                 &gtk::Label::builder()
@@ -490,7 +487,7 @@ impl Palette {
         // Keep the selected row visible when the list scrolls.
         if let Some(bounds) = rows[index].compute_bounds(&self.list) {
             let adj = self.scroller.vadjustment();
-            let (top, bottom) = (bounds.y() as f64, (bounds.y() + bounds.height()) as f64);
+            let (top, bottom) = (f64::from(bounds.y()), f64::from(bounds.y() + bounds.height()));
             if top < adj.value() {
                 adj.set_value(top);
             } else if bottom > adj.value() + adj.page_size() {

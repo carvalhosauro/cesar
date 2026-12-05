@@ -49,6 +49,10 @@ pub fn check_private(p: &AgentPaths) -> Result<(), String> {
 }
 
 /// 32 random bytes as 64 hex digits.
+#[expect(
+    clippy::expect_used,
+    reason = "without randomness the bridge cannot be secured; aborting is the only safe outcome"
+)]
 pub fn new_token() -> String {
     let mut bytes = [0u8; 32];
     std::fs::File::open("/dev/urandom")

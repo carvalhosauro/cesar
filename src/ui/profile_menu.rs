@@ -85,7 +85,7 @@ pub fn parse_color(hex: &str) -> gdk::RGBA {
 
 /// Round colour dot of a profile.
 pub fn color_dot(color: gdk::RGBA, size: i32) -> SquircleBin {
-    let dot = SquircleBin::new(size as f64 / 2.0);
+    let dot = SquircleBin::new(f64::from(size) / 2.0);
     dot.set_background(Some(color));
     dot.set_size_request(size, size);
     dot.set_valign(gtk::Align::Center);
@@ -259,7 +259,7 @@ impl ProfileMenu {
         // Grow from the button below the card.
         let (_, natural, _, _) = self.anim.measure(gtk::Orientation::Vertical, MENU_WIDTH);
         self.anim
-            .set_from((0.0, natural as f64 / 2.0 + ANCHOR_GAP as f64 + 16.0));
+            .set_from((0.0, f64::from(natural) / 2.0 + f64::from(ANCHOR_GAP) + 16.0));
         self.anim.set_progress(0.0);
         self.popover.popup();
         self.entry.grab_focus();
@@ -354,6 +354,10 @@ impl ProfileMenu {
         self.select(self.state.selected.get().min(n.saturating_sub(1)));
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pre-guardrail baseline; split when this function is next changed"
+    )]
     fn row(&self, item: &MenuRow, index: usize) -> SquircleBin {
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
