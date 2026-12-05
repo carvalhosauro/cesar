@@ -229,8 +229,11 @@ impl ProfileMenu {
                 a.pause();
             }
             m.anim.set_progress(0.0);
+            // After the popover has handed focus back: a form opened from the pick
+            // keeps the focus instead of losing it to the page.
             if let Some(pick) = m.state.pending.take() {
-                (m.on_pick)(pick);
+                let on_pick = m.on_pick.clone();
+                glib::idle_add_local_once(move || on_pick(pick));
             }
         });
     }

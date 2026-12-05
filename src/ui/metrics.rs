@@ -65,3 +65,11 @@ pub const SLEEP_CHECK_SECONDS: u32 = 30;
 /// Folder expand (open) and collapse (close, faster) durations.
 pub const FOLDER_OPEN_MS: u32 = 220;
 pub const FOLDER_CLOSE_MS: u32 = 150;
+
+/// A tab opened in the background: its row slides down into place (and the list grows)
+/// while a soft accent glow fades out, so the eye catches where it landed.
+pub const ARRIVE_SLIDE_MS: u32 = 360;
+pub const ARRIVE_GROW_MS: u32 = 220;
+pub const ARRIVE_GLOW_MS: u32 = 1400;
+/// Distance the arriving row travels down, in px.
+pub const ARRIVE_DROP: f64 = 36.0;

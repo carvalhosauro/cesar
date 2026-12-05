@@ -7,6 +7,7 @@ use adw::prelude::*;
 use gtk::{gdk, pango};
 
 use super::metrics::*;
+use super::palette::AnimBin;
 use super::panel_icon::PanelIcon;
 use super::squircle_bin::SquircleBin;
 use super::width_clip::WidthClip;
@@ -82,6 +83,9 @@ pub struct SidebarView {
     profile_arrow: gtk::Image,
     /// "Janela anônima · Nada é salvo no disco" (incognito, expanded only).
     incognito_notice: gtk::Label,
+    /// Tabs opened in the background and when: their rows animate in (see `ARRIVE_*`).
+    /// Kept for the whole animation so a re-render mid-way resumes instead of cutting it.
+    arriving: std::cell::RefCell<std::collections::HashMap<TabId, std::time::Instant>>,
     /// While the fold animation runs, `render` must not reset the width.
     animating: std::cell::Cell<bool>,
 }
@@ -280,6 +284,7 @@ impl SidebarView {
             profile_name,
             profile_arrow,
             incognito_notice,
+            arriving: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
 
@@ -396,6 +401,11 @@ impl SidebarView {
     pub fn set_accent(&self, color: gdk::RGBA) {
         self.accent.set(color);
         self.profile_dot.set_background(Some(color));
+    }
+
+    /// The next renders animate `id`'s row in (slide down, list grows, glow fades).
+    pub fn mark_arriving(&self, id: TabId) {
+        self.arriving.borrow_mut().insert(id, std::time::Instant::now());
     }
 
     pub fn set_profile_name(&self, name: &str) {
@@ -967,7 +977,86 @@ impl SidebarView {
         self.on_right_click(&bin, MenuTarget::Tab(id));
         self.drag_source(&bin, id);
         self.drop_target(&bin, place);
-        bin.upcast()
+        self.arrive(id, bin, is_active)
+    }
+
+    /// Wraps a just-opened tab's row in its arrival animation; other rows pass through.
+    fn arrive(&self, id: TabId, bin: SquircleBin, is_active: bool) -> gtk::Widget {
+        let elapsed = {
+            let mut arriving = self.arriving.borrow_mut();
+            let Some(start) = arriving.get(&id).copied() else {
+                return bin.upcast();
+            };
+            let ms = start.elapsed().as_millis() as u32;
+            if ms >= ARRIVE_GLOW_MS {
+                arriving.remove(&id);
+                return bin.upcast();
+            }
+            ms
+        };
+        // Resumes where the previous render left off.
+        let resume = |total: u32| ((elapsed as f64 / total as f64).min(1.0), total.saturating_sub(elapsed));
+        let play = |widget: &gtk::Widget, from: f64, ms: u32, easing: adw::Easing, f: Box<dyn Fn(f64)>| {
+            let a = adw::TimedAnimation::new(widget, from, 1.0, ms.max(1), adw::CallbackAnimationTarget::new(f));
+            a.set_easing(easing);
+            a.play();
+        };
+
+        // Glow: accent tint fading back to the row's normal background.
+        if !is_active {
+            let (p, left) = resume(ARRIVE_GLOW_MS);
+            let accent = self.accent.get();
+            let b = bin.downgrade();
+            play(
+                bin.upcast_ref(),
+                p,
+                left,
+                adw::Easing::EaseInCubic,
+                Box::new(move |t| {
+                    if let Some(b) = b.upgrade() {
+                        let alpha = 0.28 * (1.0 - t) as f32;
+                        b.set_background(
+                            (t < 1.0).then(|| gdk::RGBA::new(accent.red(), accent.green(), accent.blue(), alpha)),
+                        );
+                    }
+                }),
+            );
+        }
+
+        // Slide: the row drops into place while fading in.
+        let anim = AnimBin::new(&bin);
+        let (p, left) = resume(ARRIVE_SLIDE_MS);
+        anim.set_from((0.0, -ARRIVE_DROP));
+        anim.set_progress(p);
+        if p < 1.0 {
+            let a = anim.downgrade();
+            play(
+                anim.upcast_ref(),
+                p,
+                left,
+                adw::Easing::EaseOutCubic,
+                Box::new(move |t| {
+                    if let Some(a) = a.upgrade() {
+                        a.set_progress(t);
+                    }
+                }),
+            );
+        }
+
+        // Grow: the list opens room for the row instead of jumping.
+        let revealer = gtk::Revealer::builder()
+            .child(&anim)
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .build();
+        let (p, left) = resume(ARRIVE_GROW_MS);
+        if p < 1.0 {
+            revealer.set_transition_duration(left);
+            revealer.connect_map(|r| r.set_reveal_child(true));
+        } else {
+            revealer.set_transition_duration(0);
+            revealer.set_reveal_child(true);
+        }
+        revealer.upcast()
     }
 }
 

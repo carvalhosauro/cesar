@@ -50,6 +50,8 @@ struct State {
     delete_timer: RefCell<Option<glib::SourceId>>,
     animation: RefCell<Option<adw::TimedAnimation>>,
     prev_focus: RefCell<Option<gtk::Widget>>,
+    /// Everything under the dialog; unfocusable while it is open so Tab stays inside.
+    backdrop: RefCell<Option<gtk::Widget>>,
 }
 
 #[derive(Clone)]
@@ -203,6 +205,7 @@ impl ProfileForm {
                 delete_timer: RefCell::new(None),
                 animation: RefCell::new(None),
                 prev_focus: RefCell::new(None),
+                backdrop: RefCell::new(None),
             }),
             on_done: Rc::new(on_done),
         };
@@ -212,6 +215,11 @@ impl ProfileForm {
         }
         form.wire(&cancel);
         form
+    }
+
+    /// The window content under the dialog (focus is kept out of it while open).
+    pub fn set_backdrop(&self, w: &impl IsA<gtk::Widget>) {
+        self.state.backdrop.replace(Some(w.as_ref().clone()));
     }
 
     pub fn widget(&self) -> &gtk::Box {
@@ -391,6 +399,9 @@ impl ProfileForm {
         self.state.prev_focus.replace(focus);
         self.root.set_can_target(true);
         self.root.set_visible(true);
+        if let Some(b) = self.state.backdrop.borrow().as_ref() {
+            b.set_can_focus(false);
+        }
         let offset = from
             .compute_point(
                 &self.root,
@@ -415,6 +426,9 @@ impl ProfileForm {
         }
         self.disarm_delete();
         self.root.set_can_target(false);
+        if let Some(b) = self.state.backdrop.borrow().as_ref() {
+            b.set_can_focus(true);
+        }
         if let Some(w) = self.state.prev_focus.take() {
             w.grab_focus();
         }

@@ -292,6 +292,7 @@ pub fn build_window(app: &adw::Application, kind: WindowKind) -> adw::Applicatio
     let root = gtk::Overlay::builder().child(&layout).build();
     root.add_overlay(inner.palette.widget());
     root.add_overlay(inner.profile_form.widget());
+    inner.profile_form.set_backdrop(&layout);
     inner.toasts.set_child(Some(&root));
     window.set_content(Some(&inner.toasts));
     install_shortcuts(&inner);
@@ -1236,7 +1237,9 @@ fn switch_profile(inner: &Shared, id: &str) {
     }
     inner.palette.close();
     inner.history_panel.hide();
-    for tab in inner.engine.borrow().ids() {
+    // Collect first: `drop_view` borrows the engine mutably.
+    let open: Vec<TabId> = inner.engine.borrow().ids();
+    for tab in open {
         drop_view(inner, tab);
     }
     let (paths, store, sidebar) = open_profile(&profile.id);
@@ -1471,7 +1474,9 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
             return false;
         };
         decision.ignore();
-        inner.sidebar.borrow_mut().open_in_background(&uri);
+        let id = inner.sidebar.borrow_mut().open_in_background(&uri);
+        // The row slides in and glows: the tab opened without stealing focus.
+        inner.sidebar_view.mark_arriving(id);
         request_render(&inner);
         schedule_save(&inner);
         true
