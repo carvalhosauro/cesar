@@ -3,7 +3,7 @@
 use gtk::gdk;
 
 pub const SIDEBAR_WIDTH: i32 = 252;
-pub const SIDEBAR_WIDTH_FOLDED: i32 = 64;
+pub const SIDEBAR_WIDTH_FOLDED: i32 = 72;
 pub const PIN_COLUMNS: i32 = 4;
 pub const CONTENT_MARGIN: i32 = 8;
 pub const WINDOW_RADIUS: f64 = 14.0;
