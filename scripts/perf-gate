@@ -8,18 +8,20 @@ Steps:
   1. cargo test --profile profiling --test perf_micro -- --ignored   (headless budgets)
   2. bench.py --quick --check --label <branch>                       (GUI budgets; saved to history)
   3. compare against main measured the same day on the same machine (memory and startup
-     drift by 5-10 % between days with no code change): the newest history run labelled
-     "main" if it is from today and from the branch's merge-base, otherwise main is built
-     in a worktree (~/.cache/cesar-bench/ref-main) and benchmarked now. Fails on a
+     drift by 5-10 % within hours with no code change): a history run of the branch's
+     merge-base labelled "main" if it is under an hour old, otherwise main is built in a
+     worktree (~/.cache/cesar-bench/ref-main) and benchmarked now. Fails on a
      regression: more than 5 % worse AND past the noise floor of that unit.
 The Markdown table it prints goes in the PR's "Performance" section.
 Needs a graphical session, no other Cesar running, and a real disk for $TMPDIR.
 """
-import datetime, glob, json, os, subprocess, sys
+import datetime, glob, json, os, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HISTORY = os.path.join(ROOT, "docs", "perf", "history")
 REGRESSION = 0.05
+# A reference older than this is measured again: PSS drifts within hours.
+REFERENCE_MAX_AGE_S = 3600
 # Changes smaller than this are noise for the unit (key suffix), whatever the percentage.
 NOISE = {"_pct": 0.2, "_mb": 8.0, "_us": 300.0, "_ms": 40.0, "writes_load": 3.0, "over_16ms": 0.5}
 # Counts that describe the scenario rather than its cost: never a regression.
@@ -50,7 +52,7 @@ def reference():
     base = git("merge-base", "main", "HEAD")[:7]
     today = datetime.date.today().isoformat()
     ready = os.path.join(HISTORY, f"{today}-{base}-main.json")
-    if os.path.exists(ready):
+    if os.path.exists(ready) and time.time() - os.path.getmtime(ready) < REFERENCE_MAX_AGE_S:
         return ready
     tree = os.path.expanduser("~/.cache/cesar-bench/ref-main")
     if not os.path.isdir(tree):
