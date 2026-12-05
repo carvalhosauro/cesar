@@ -20,7 +20,7 @@ pub fn needs_refresh(path: &Path, now: SystemTime) -> bool {
     let Ok(modified) = std::fs::metadata(path).and_then(|m| m.modified()) else {
         return true;
     };
-    now.duration_since(modified).map_or(false, |age| age > MAX_AGE)
+    now.duration_since(modified).is_ok_and(|age| age > MAX_AGE)
 }
 
 /// Converts several lists into one rule set (all exceptions after all other rules).
