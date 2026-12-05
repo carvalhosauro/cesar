@@ -185,7 +185,14 @@ toast button.text-button:not(.circular) {
   font-weight: 600;
 }
 
-toast button.text-button:not(.circular):hover {
+toast button.text-button:not(.circular) label {
+  color: #d1d1d6;
+  transition: color 120ms ease-out;
+}
+
+/* text-decoration does not inherit from the button: style the label itself. */
+toast button.text-button:not(.circular):hover label {
+  color: #ffffff;
   text-decoration-line: underline;
 }
 
