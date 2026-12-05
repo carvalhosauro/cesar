@@ -63,9 +63,14 @@ pub(super) fn agent_window(app: &adw::Application) -> Shared {
         return inner;
     }
     let window = build(app, WindowKind::Agent, None);
-    // Never steal focus from what the user is doing: it waits in the taskbar.
-    window.minimize();
-    window.set_visible(true); // not present(): that would ask the compositor for focus
+    if std::env::var("CESAR_AGENT_VISIBLE").is_ok_and(|v| v == "1") {
+        // Benchmarks of visible pages (video): the compositor won't un-minimize on request.
+        window.present();
+    } else {
+        // Never steal focus from what the user is doing: it waits in the taskbar.
+        window.minimize();
+        window.set_visible(true); // not present(): that would ask the compositor for focus
+    }
     AGENT_WINDOW
         .with(|w| w.borrow().upgrade())
         .expect("agent window registered itself")
@@ -88,12 +93,20 @@ pub(super) fn agent_tab(inner: &Shared, tab: Option<u64>) -> Result<TabId, Strin
     }
 }
 
+/// `perf_stats`: turns the counters on and reads them, with the app's PID.
+fn perf_reply(reset: bool) -> Reply {
+    crate::perf::set_enabled(true);
+    let mut v = crate::perf::snapshot(reset);
+    v["pid"] = std::process::id().into();
+    text_reply(v.to_string())
+}
+
 /// Runs one tool call from the agent socket; `done` gets exactly one reply.
-#[expect(
-    clippy::too_many_lines,
-    reason = "pre-guardrail baseline; split when this function is next changed"
-)]
 pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn FnOnce(Reply)>) {
+    // Measuring must not change what is measured: no agent window for perf_stats.
+    if let Call::PerfStats { reset } = call {
+        return reply(perf_reply(reset));
+    }
     let inner = agent_window(app);
     let done = working_until_done(&inner, Done(Some(reply)));
     if stopped(&inner) {
@@ -101,18 +114,32 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
         return;
     }
     match call {
+        Call::PerfStats { reset } => done.send(perf_reply(reset)),
+        Call::TabsList | Call::TabOpen { .. } | Call::TabClose { .. } | Call::Navigate { .. } => {
+            tab_dispatch(&inner, call, done);
+        }
+        Call::Click { .. } | Call::Type { .. } | Call::PressKey { .. } | Call::Scroll { .. } => {
+            act_dispatch(&inner, call, done);
+        }
+        _ => read_dispatch(&inner, call, done),
+    }
+}
+
+/// Tabs and navigation.
+fn tab_dispatch(inner: &Shared, call: Call, done: Done) {
+    match call {
         Call::TabsList => {
             let s = inner.sidebar.borrow();
             let active = s.active();
             let current = inner.agent_current.get();
             let tabs: Vec<serde_json::Value> = s
-                .visual_order()
-                .into_iter()
-                .filter_map(|id| s.tab(id))
-                .map(|t| {
-                    serde_json::json!({"id": t.id.0, "title": t.display_title(), "url": t.url, "active": active == Some(t.id), "agent": current == Some(t.id)})
-                })
-                .collect();
+            .visual_order()
+            .into_iter()
+            .filter_map(|id| s.tab(id))
+            .map(|t| {
+                serde_json::json!({"id": t.id.0, "title": t.display_title(), "url": t.url, "active": active == Some(t.id), "agent": current == Some(t.id)})
+            })
+            .collect();
             done.send(text_reply(serde_json::Value::Array(tabs).to_string()));
         }
         Call::TabOpen { url } => {
@@ -133,12 +160,12 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
                 inner.sidebar_view.mark_arriving(id);
                 id
             };
-            refresh(&inner);
-            wait_load(&inner, id, done);
+            refresh(inner);
+            wait_load(inner, id, done);
         }
-        Call::TabClose { tab } => match agent_tab(&inner, Some(tab)) {
+        Call::TabClose { tab } => match agent_tab(inner, Some(tab)) {
             Ok(id) => {
-                handle(&inner, SidebarAction::Close(id));
+                handle(inner, SidebarAction::Close(id));
                 if inner.sidebar.borrow().tab(id).is_some() {
                     done.send(Reply::Err(format!("A aba {tab} não pôde ser fechada")));
                 } else {
@@ -148,7 +175,7 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
             Err(e) => done.send(Reply::Err(e)),
         },
         Call::Navigate { tab, to } => {
-            let view = match agent_tab(&inner, tab).map(|id| (id, agent_view(&inner, id))) {
+            let view = match agent_tab(inner, tab).map(|id| (id, agent_view(inner, id))) {
                 Ok((id, Some(v))) => (id, v),
                 Ok((_, None)) => return done.send(Reply::Err("A aba não pôde ser carregada".into())),
                 Err(e) => return done.send(Reply::Err(e)),
@@ -173,56 +200,31 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
                 }
                 NavTarget::Reload => view.reload(),
             }
-            wait_load(&inner, id, done);
+            wait_load(inner, id, done);
         }
-        Call::ReadPage { tab, interactive_only } => with_page(&inner, tab, done, move |_, view, done| {
+        other => done.send(Reply::Err(format!("chamada fora de lugar: {other:?}"))),
+    }
+}
+
+/// Reading a page: outline, text, screenshot, JS, console, network.
+fn read_dispatch(inner: &Shared, call: Call, done: Done) {
+    match call {
+        Call::ReadPage { tab, interactive_only } => with_page(inner, tab, done, move |_, view, done| {
             page_call(&view, &format!("__cesar.snapshot({interactive_only})"), move |r| {
                 done.send(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())));
             });
         }),
-        Call::GetText { tab } => with_page(&inner, tab, done, |_, view, done| {
+        Call::GetText { tab } => with_page(inner, tab, done, |_, view, done| {
             page_call(&view, "__cesar.text()", move |r| {
                 done.send(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())));
             });
         }),
-        Call::Screenshot { tab } => with_page(&inner, tab, done, |_, view, done| {
+        Call::Screenshot { tab } => with_page(inner, tab, done, |_, view, done| {
             // The virtual cursor stays out of the agent's picture.
             let v = view.clone();
             page_call(&view, "__cesar.cursorVisible(false)", move |_| screenshot(v, done));
         }),
-        Call::Click { tab, r#ref } => with_page(&inner, tab, done, move |inner, view, done| {
-            point_then(inner, view, Some(r#ref), done, move |inner, view, done| {
-                act(inner, view, done, move |force: &str| {
-                    format!("__cesar.click({ref}, {force})")
-                });
-            });
-        }),
-        Call::Type {
-            tab,
-            r#ref,
-            text,
-            submit,
-        } => with_page(&inner, tab, done, move |inner, view, done| {
-            let text = js_string(&text);
-            point_then(inner, view, Some(r#ref), done, move |inner, view, done| {
-                act(inner, view, done, move |force: &str| {
-                    format!("__cesar.type({ref}, {text}, {submit}, {force})")
-                });
-            });
-        }),
-        Call::PressKey { tab, key } => with_page(&inner, tab, done, move |inner, view, done| {
-            let key = js_string(&key);
-            act(inner, view, done, move |force: &str| {
-                format!("__cesar.key({key}, {force})")
-            });
-        }),
-        Call::Scroll { tab, r#ref, dy } => with_page(&inner, tab, done, move |_, view, done| {
-            let r = r#ref.map_or("null".to_string(), |n| n.to_string());
-            page_call(&view, &format!("__cesar.scroll({r}, {dy})"), move |r| {
-                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.to_string())));
-            });
-        }),
-        Call::RunJs { tab, code } => with_page(&inner, tab, done, move |_, view, done| {
+        Call::RunJs { tab, code } => with_page(inner, tab, done, move |_, view, done| {
             view.evaluate_javascript(&code, None, None, None::<&gtk::gio::Cancellable>, move |r| {
                 done.send(match r {
                     Ok(v) if v.is_undefined() => text_reply("undefined"),
@@ -231,7 +233,7 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
                 });
             });
         }),
-        Call::Console { tab, clear } => with_page(&inner, tab, done, move |_, view, done| {
+        Call::Console { tab, clear } => with_page(inner, tab, done, move |_, view, done| {
             let script = if clear {
                 "JSON.stringify((window.__cesarConsole || []).splice(0))"
             } else {
@@ -244,7 +246,7 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
                 });
             });
         }),
-        Call::Network { tab, clear } => match agent_tab(&inner, tab) {
+        Call::Network { tab, clear } => match agent_tab(inner, tab) {
             Ok(id) => {
                 let mut log = inner.net_log.borrow_mut();
                 let entries: Vec<serde_json::Value> = log
@@ -257,6 +259,46 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
             }
             Err(e) => done.send(Reply::Err(e)),
         },
+        other => done.send(Reply::Err(format!("chamada fora de lugar: {other:?}"))),
+    }
+}
+
+/// Acting on a page: click, type, keys, scroll.
+fn act_dispatch(inner: &Shared, call: Call, done: Done) {
+    match call {
+        Call::Click { tab, r#ref } => with_page(inner, tab, done, move |inner, view, done| {
+            point_then(inner, view, Some(r#ref), done, move |inner, view, done| {
+                act(inner, view, done, move |force: &str| {
+                    format!("__cesar.click({ref}, {force})")
+                });
+            });
+        }),
+        Call::Type {
+            tab,
+            r#ref,
+            text,
+            submit,
+        } => with_page(inner, tab, done, move |inner, view, done| {
+            let text = js_string(&text);
+            point_then(inner, view, Some(r#ref), done, move |inner, view, done| {
+                act(inner, view, done, move |force: &str| {
+                    format!("__cesar.type({ref}, {text}, {submit}, {force})")
+                });
+            });
+        }),
+        Call::PressKey { tab, key } => with_page(inner, tab, done, move |inner, view, done| {
+            let key = js_string(&key);
+            act(inner, view, done, move |force: &str| {
+                format!("__cesar.key({key}, {force})")
+            });
+        }),
+        Call::Scroll { tab, r#ref, dy } => with_page(inner, tab, done, move |_, view, done| {
+            let r = r#ref.map_or("null".to_string(), |n| n.to_string());
+            page_call(&view, &format!("__cesar.scroll({r}, {dy})"), move |r| {
+                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.to_string())));
+            });
+        }),
+        other => done.send(Reply::Err(format!("chamada fora de lugar: {other:?}"))),
     }
 }
 

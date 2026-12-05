@@ -1,0 +1,89 @@
+# Performance
+
+O Cesar precisa ser leve, e isso se prova com números. Este documento reúne os orçamentos, como medir e o que já foi medido e decidido.
+
+## Como medir
+
+| O quê | Comando | Tempo |
+|---|---|---|
+| Benchmark rápido (só fixtures locais) | `python3 scripts/bench.py --quick --check` | ~2 min |
+| Benchmark completo, 3 execuções | `python3 scripts/bench.py --repeat 3 --label <rótulo> --check` | ~15 min |
+| 20 sites reais (pico, 90 s, 5 min, gravações no banco) | `python3 scripts/bench.py twenty` | ~7 min |
+| Comparar duas execuções | `python3 scripts/bench.py compare A.json B.json` | — |
+| Perfil de CPU com pilhas | `scripts/profile.sh <cenário> [segundos]` | ~1 min |
+| Contadores do próprio app | ferramenta MCP `perf_stats` (ou `CESAR_PERF=1`) | — |
+
+**Antes de medir:**
+- Feche o Cesar: o app é instância única.
+- Para o `profile.sh`, rode uma vez `sudo sysctl kernel.perf_event_paranoid=1` (vale até reiniciar).
+- O `bench.py` compila com `--profile profiling` (release, mais as tabelas de linha).
+
+**Onde ficam os dados:**
+- Cada execução vai para `docs/perf/history/<data>-<commit>-<rótulo>.json` (`"schema": 1`).
+- Os perfis vão para `docs/perf/profiles/`.
+- Os orçamentos estão em `docs/perf/budgets.json`.
+
+**Cenários:**
+
+| Cenário | O que faz | Métricas |
+|---|---|---|
+| `startup` | abre o app | `socket_ms` (app pronto), `first_frame_ms` (primeiro quadro da janela) |
+| `idle0` | sem abas, parado | memória (PSS da árvore e da interface), CPU, wakeups, disco |
+| `idle1` | 1 aba leve (fixture), parado | CPU, wakeups, disco |
+| `mem1` | 1 aba leve | PSS total, da interface e do processo de página |
+| `render` | abre 50 abas | redesenhos da lateral (p95, máx), salvamentos |
+| `video` | vídeo 480p VP9 local, janela visível | CPU da árvore e da interface, quadros perdidos |
+| `twenty` | 20 sites reais | pico, 90 s, 5 min, processos de página, gravações no banco |
+
+**Variáveis de ambiente:**
+- `CESAR_PERF=1` liga os contadores desde a abertura.
+- `CESAR_AGENT_VISIBLE=1` abre a janela do agente visível, sem minimizar (usada pelo cenário `video`).
+
+**Vídeo visível:** o KWin suspende janelas encobertas, e a página fica `hidden`. O cenário põe a janela do agente por cima (`keepAbove`) enquanto mede, e só consegue isso quando você não está usando outra janela; senão, o cenário é pulado com aviso.
+
+## Orçamentos
+
+Veja `docs/perf/budgets.json`. Eles são por processo. O processo da interface sem nenhuma página já usa ~110 MB de bibliotecas (GTK, libadwaita, WebKit, Mesa), então metas como "180 MB com uma aba" não dependem só do nosso código.
+
+## Linha de base (2026-12-05)
+
+Medições feitas antes deste plano, fora do repositório. Detalhes em `~/repo/me/cesar-perf/2026-12-05-medicoes.md`.
+
+| Medida | Resultado |
+|---|---|
+| Abertura até o app pronto | 286 ms |
+| Parado, sem abas | 137 MB, 0,02 % CPU |
+| 1 aba leve | ~267 MB (página 120 MB) |
+| 20 abas: pico / 90 s / 5 min | 2136 / 1333 / 766 MB |
+| 20 abas parado | 0,57 % CPU, 9,8 wakeups/s |
+| Vídeo 480p visível | 84–97 % de um núcleo (interface 42–47 %) |
+| `Store::save` e `add_visit` (btrfs) | 10–12 ms cada, na thread da interface |
+
+**Primeira execução do `bench.py`** (`docs/perf/history/2026-12-05-73f831b-baseline.json`, mediana de 3, build `profiling`):
+
+| Métrica | Valor | Orçamento |
+|---|---|---|
+| `startup.first_frame_ms` | 374 | ≤ 450 |
+| `startup.socket_ms` | 145 | — |
+| `idle0.pss_mb` / `idle0.ui_mb` | 134,8 / 107,4 | — / ≤ 120 |
+| `idle0.cpu_pct` / `idle1.cpu_pct` | 0,03 / 0,03 | ≤ 0,5 |
+| `mem1.pss_mb` (página 97,8, interface 90,2) | 215,6 | ≤ 250 |
+| `render.render_p95_us` (50 abas, 153 redesenhos, todos completos) | **9360** | ≤ 2000 |
+| `render.save_p95_us` | **76 766** | — |
+| `video.cpu_pct` / `video.ui_cpu_pct` (1 execução, fixture local) | 39,3 / **30,9** | ≤ 60 / ≤ 10 |
+
+**Contra o Brave** (mesmos 20 sites): −35 % de memória aos 90 s, −59 % aos 5 min, 6× menos CPU parado.
+
+## Onde vai o tempo
+
+**Vídeo visível, antes da correção** (`perf -g`): o processo da interface gastava 45 % renderizando.
+- 27 %: `gsk_gpu_upload_cairo_op`. O recorte squircle da página (`push_fill`) era rasterizado pelo cairo na CPU, do tamanho da janela, e enviado à GPU a cada quadro.
+- 14 %: o kernel alocando o buffer de upload novo (shmem).
+- 10 %: o submit Vulkan.
+
+A decodificação já é por hardware (`iHD_drv_video.so` no perfil, sem libvpx/dav1d); o custo restante do WebKit é o compositor e o JavaScript da página.
+
+## Decisões
+
+| Decisão | Números | Commit |
+|---|---|---|

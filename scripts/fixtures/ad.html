@@ -1,0 +1,12 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fixture anúncio</title></head>
+<body><p>O bloqueador deve esconder a caixa abaixo (regra genérica de esconder da EasyList).</p>
+<div class="ADBox" id="ad">anúncio</div>
+<p id="state"></p>
+<script>
+// Read by bench.py: "hidden" when the content blocker applied its CSS rule.
+addEventListener("load", () => {
+  document.getElementById("state").textContent =
+    getComputedStyle(document.getElementById("ad")).display === "none" ? "hidden" : "visible";
+});
+</script></body></html>

@@ -2,7 +2,24 @@ use adw::prelude::*;
 
 const APP_ID: &str = "app.cesar.Cesar";
 
+/// Records `perf::mark_first_frame` after the window's first paint, then lets go.
+fn watch_first_frame(window: &adw::ApplicationWindow) {
+    window.connect_realize(|w| {
+        let Some(clock) = w.frame_clock() else { return };
+        let handler = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let h = handler.clone();
+        let id = clock.connect_after_paint(move |clock| {
+            cesar::perf::mark_first_frame();
+            if let Some(id) = h.borrow_mut().take() {
+                clock.disconnect(id);
+            }
+        });
+        handler.replace(Some(id));
+    });
+}
+
 fn main() -> gtk::glib::ExitCode {
+    cesar::perf::mark_start();
     let app = adw::Application::builder().application_id(APP_ID).build();
     // Agents (cesar-mcp) reach the running app through this socket.
     app.connect_startup(cesar::ui::agent_server::start);
@@ -16,7 +33,9 @@ fn main() -> gtk::glib::ExitCode {
             window.present();
             return;
         }
-        cesar::ui::window::build_window(app, cesar::ui::window::WindowKind::Normal).present();
+        let window = cesar::ui::window::build_window(app, cesar::ui::window::WindowKind::Normal);
+        watch_first_frame(&window);
+        window.present();
     });
     app.run()
 }

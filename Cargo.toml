@@ -58,3 +58,14 @@ unused_self = "warn"
 manual_string_new = "warn"
 assigning_clones = "warn"
 ignored_unit_patterns = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Release speed with line tables, for perf and the benchmark (`--profile profiling`).
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
+strip = false

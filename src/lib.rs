@@ -3,6 +3,7 @@ pub mod agent;
 pub mod commands;
 pub mod engine;
 pub mod model;
+pub mod perf;
 pub mod profile;
 pub mod profiles;
 pub mod search;

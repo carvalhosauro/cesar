@@ -1,0 +1,18 @@
+{
+  "about": "Orçamentos do bench.py --check (mediana). Chave = cenário.métrica. Ver docs/performance.md.",
+  "budgets": {
+    "startup.first_frame_ms": {"max": 450},
+    "idle0.cpu_pct": {"max": 0.5},
+    "idle0.ui_mb": {"max": 120},
+    "idle1.cpu_pct": {"max": 0.5},
+    "mem1.pss_mb": {"max": 250},
+    "render.render_p95_us": {"max": 2000},
+    "video.ui_cpu_pct": {"max": 10},
+    "video.cpu_pct": {"max": 60},
+    "twenty.peak_mb": {"max": 1200},
+    "twenty.mb_90s": {"max": 900},
+    "twenty.mb_5min": {"max": 650},
+    "twenty.idle_cpu_pct": {"max": 1},
+    "twenty.db_writes_load": {"max": 15}
+  }
+}

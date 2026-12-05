@@ -71,6 +71,10 @@ pub enum Call {
         tab: Option<u64>,
         clear: bool,
     },
+    /// In-app performance counters (turns them on); does not open the agent window.
+    PerfStats {
+        reset: bool,
+    },
 }
 
 fn tab_prop() -> Value {
@@ -108,6 +112,15 @@ pub fn catalog() -> Vec<ToolDef> {
                 &[],
             ),
         },
+    ]
+    .into_iter()
+    .chain(page_tools())
+    .collect()
+}
+
+/// Tools that read or act on a page.
+fn page_tools() -> Vec<ToolDef> {
+    vec![
         ToolDef {
             name: "read_page",
             description: "Compact accessibility-style outline of the visible page: one line per element with a [ref] to use in click/type/scroll.",
@@ -160,6 +173,11 @@ pub fn catalog() -> Vec<ToolDef> {
             name: "network",
             description: "Recent network requests of a tab with method, status and type (clear:true empties the buffer).",
             schema: schema(json!({"clear": {"type": "boolean"}}), &[]),
+        },
+        ToolDef {
+            name: "perf_stats",
+            description: "Cesar's own performance counters (sidebar redraws, session saves, frame times, startup) and its PID; reset:true clears them.",
+            schema: json!({"type": "object", "properties": {"reset": {"type": "boolean"}}}),
         },
     ]
 }
@@ -265,6 +283,9 @@ pub fn parse_call(name: &str, args: &Value) -> Result<Call, String> {
             tab,
             clear: flag(args, "clear"),
         },
+        "perf_stats" => Call::PerfStats {
+            reset: flag(args, "reset"),
+        },
         other => return Err(format!("unknown tool `{other}`")),
     })
 }
@@ -293,13 +314,26 @@ mod tests {
                 "scroll",
                 "run_js",
                 "console",
-                "network"
+                "network",
+                "perf_stats"
             ]
         );
         for t in catalog() {
             assert_eq!(t.schema["type"], "object", "{}", t.name);
             assert!(!t.description.is_empty());
         }
+    }
+
+    #[test]
+    fn parse_perf_stats() {
+        assert_eq!(
+            parse_call("perf_stats", &json!({})),
+            Ok(Call::PerfStats { reset: false })
+        );
+        assert_eq!(
+            parse_call("perf_stats", &json!({"reset": true})),
+            Ok(Call::PerfStats { reset: true })
+        );
     }
 
     #[test]
