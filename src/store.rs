@@ -6,8 +6,26 @@ use rusqlite::{Connection, params};
 
 use crate::model::{Folder, FolderId, Sidebar, Tab, TabId};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+/// Session tables, rewritten on every save.
 const TABLES: [&str; 6] = ["tab", "pin", "folder", "folder_tab", "loose", "meta"];
+/// Tables added in schema v2; `save` never touches them.
+const V2_TABLES: [&str; 2] = ["history", "zoom"];
+const V2_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, visited_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS history_visited ON history(visited_at);
+CREATE TABLE IF NOT EXISTS zoom(site TEXT PRIMARY KEY, level REAL NOT NULL);
+";
+/// A repeat visit to the same URL within this window updates the last entry.
+const VISIT_COLLAPSE_SECS: i64 = 30 * 60;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryEntry {
+    pub url: String,
+    pub title: String,
+    /// Unix seconds.
+    pub visited_at: i64,
+}
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS tab(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS pin(tab_id INTEGER, ord INTEGER);
@@ -78,24 +96,127 @@ impl Store {
         match version {
             0 => {
                 conn.execute_batch(SCHEMA)?;
+                conn.execute_batch(V2_SCHEMA)?;
+                conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
+            1 => {
+                Self::require_tables(&conn, &TABLES)?;
+                conn.execute_batch(V2_SCHEMA)?;
                 conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             SCHEMA_VERSION => {
-                let present: i64 = conn.query_row(
-                    &format!(
-                        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ({})",
-                        TABLES.map(|t| format!("'{t}'")).join(",")
-                    ),
-                    [],
-                    |r| r.get(0),
-                )?;
-                if present != TABLES.len() as i64 {
-                    return Err(StoreError::Sqlite(rusqlite::Error::InvalidQuery));
-                }
+                Self::require_tables(&conn, &TABLES)?;
+                Self::require_tables(&conn, &V2_TABLES)?;
             }
             _ => return Err(StoreError::Sqlite(rusqlite::Error::InvalidQuery)),
         }
         Ok(conn)
+    }
+
+    fn require_tables(conn: &Connection, names: &[&str]) -> Result<(), StoreError> {
+        let present: i64 = conn.query_row(
+            &format!(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ({})",
+                names.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(",")
+            ),
+            [],
+            |r| r.get(0),
+        )?;
+        if present != names.len() as i64 {
+            return Err(StoreError::Sqlite(rusqlite::Error::InvalidQuery));
+        }
+        Ok(())
+    }
+
+    /// Records a visit; a repeat of the latest URL within 30 minutes updates it instead.
+    pub fn add_visit(&mut self, url: &str, title: &str, at: i64) -> Result<(), StoreError> {
+        let last: Option<(i64, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT id, url, visited_at FROM history ORDER BY visited_at DESC, id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        match last {
+            Some((id, last_url, last_at)) if last_url == url && at - last_at < VISIT_COLLAPSE_SECS => {
+                self.conn.execute(
+                    "UPDATE history SET title = ?1, visited_at = ?2 WHERE id = ?3",
+                    params![title, at, id],
+                )?;
+            }
+            _ => {
+                self.conn.execute(
+                    "INSERT INTO history(url, title, visited_at) VALUES (?1, ?2, ?3)",
+                    params![url, title, at],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn history_query(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<HistoryEntry>, StoreError> {
+        Ok(self
+            .conn
+            .prepare(sql)?
+            .query_map(args, |r| {
+                Ok(HistoryEntry {
+                    url: r.get(0)?,
+                    title: r.get(1)?,
+                    visited_at: r.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Distinct URLs whose URL or title contains `query`, newest first.
+    pub fn search_history(&self, query: &str, limit: usize) -> Result<Vec<HistoryEntry>, StoreError> {
+        let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+        self.history_query(
+            "SELECT url, title, MAX(visited_at) AS at FROM history
+             WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
+             GROUP BY url ORDER BY at DESC LIMIT ?2",
+            &[&pattern, &(limit as i64)],
+        )
+    }
+
+    /// Latest visits (one per URL), newest first.
+    pub fn recent_history(&self, limit: usize) -> Result<Vec<HistoryEntry>, StoreError> {
+        self.history_query(
+            "SELECT url, title, MAX(visited_at) AS at FROM history GROUP BY url ORDER BY at DESC LIMIT ?1",
+            &[&(limit as i64)],
+        )
+    }
+
+    /// Deletes visits at or after `since` (unix seconds), or everything with `None`.
+    pub fn clear_history(&mut self, since: Option<i64>) -> Result<(), StoreError> {
+        match since {
+            Some(t) => self
+                .conn
+                .execute("DELETE FROM history WHERE visited_at >= ?1", params![t])?,
+            None => self.conn.execute("DELETE FROM history", [])?,
+        };
+        Ok(())
+    }
+
+    pub fn zoom_for(&self, site: &str) -> Result<Option<f64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT level FROM zoom WHERE site = ?1", params![site], |r| r.get(0))
+            .ok())
+    }
+
+    /// Stores a site's zoom; 100% removes the entry.
+    pub fn set_zoom(&mut self, site: &str, level: f64) -> Result<(), StoreError> {
+        if (level - 1.0).abs() < 1e-9 {
+            self.conn.execute("DELETE FROM zoom WHERE site = ?1", params![site])?;
+        } else {
+            self.conn.execute(
+                "INSERT INTO zoom(site, level) VALUES (?1, ?2) ON CONFLICT(site) DO UPDATE SET level = ?2",
+                params![site, level],
+            )?;
+        }
+        Ok(())
     }
 
     /// Replaces everything stored with the given sidebar, in one transaction.

@@ -88,3 +88,110 @@ fn open_and_load_returns_saved_session() {
     assert_eq!(l.loose(), &[a]);
     assert!(!dir.path().join("cesar.db.bak").exists());
 }
+
+// ---- Plan 2: history and per-site zoom (schema v2) ----
+
+use cesar::store::HistoryEntry;
+
+fn fresh() -> (tempfile::TempDir, Store) {
+    let dir = tempdir().unwrap();
+    let st = Store::open(&dir.path().join("cesar.db")).unwrap();
+    (dir, st)
+}
+
+#[test]
+fn add_visit_collapses_repeat_within_30_min() {
+    let (_d, mut st) = fresh();
+    st.add_visit("https://a.com/", "A", 1000).unwrap();
+    st.add_visit("https://a.com/", "A2", 1000 + 60).unwrap();
+    let h = st.recent_history(10).unwrap();
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].title, "A2");
+    // After 30 minutes a new visit is recorded; the list still shows one row per URL,
+    // now with the latest visit.
+    st.add_visit("https://a.com/", "A3", 1000 + 60 + 31 * 60).unwrap();
+    let h = st.recent_history(10).unwrap();
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].title, "A3");
+    assert_eq!(h[0].visited_at, 1000 + 60 + 31 * 60);
+}
+
+#[test]
+fn search_history_matches_title_and_url_newest_first() {
+    let (_d, mut st) = fresh();
+    st.add_visit("https://github.com/x", "Repo", 10).unwrap();
+    st.add_visit("https://rust-lang.org/", "Rust GitHub mirror", 20)
+        .unwrap();
+    st.add_visit("https://other.com/", "Other", 30).unwrap();
+    let h: Vec<HistoryEntry> = st.search_history("github", 10).unwrap();
+    assert_eq!(
+        h.iter().map(|e| e.url.as_str()).collect::<Vec<_>>(),
+        vec!["https://rust-lang.org/", "https://github.com/x"]
+    );
+}
+
+#[test]
+fn search_history_is_limited() {
+    let (_d, mut st) = fresh();
+    for i in 0..2000 {
+        st.add_visit(&format!("https://site{i}.com/"), "Site", i).unwrap();
+    }
+    assert_eq!(st.search_history("site", 5).unwrap().len(), 5);
+    assert_eq!(st.recent_history(5).unwrap().len(), 5);
+}
+
+#[test]
+fn clear_history_since_keeps_older() {
+    let (_d, mut st) = fresh();
+    st.add_visit("https://old.com/", "Old", 100).unwrap();
+    st.add_visit("https://new.com/", "New", 5000).unwrap();
+    st.clear_history(Some(1000)).unwrap();
+    let h = st.recent_history(10).unwrap();
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].url, "https://old.com/");
+    st.clear_history(None).unwrap();
+    assert!(st.recent_history(10).unwrap().is_empty());
+}
+
+#[test]
+fn zoom_roundtrip_and_reset() {
+    let (_d, mut st) = fresh();
+    assert_eq!(st.zoom_for("medium.com").unwrap(), None);
+    st.set_zoom("medium.com", 0.8).unwrap();
+    assert_eq!(st.zoom_for("medium.com").unwrap(), Some(0.8));
+    st.set_zoom("medium.com", 1.0).unwrap();
+    assert_eq!(st.zoom_for("medium.com").unwrap(), None);
+}
+
+#[test]
+fn v1_database_migrates_to_v2() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("cesar.db");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE tab(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL);
+             CREATE TABLE pin(tab_id INTEGER, ord INTEGER);
+             CREATE TABLE folder(id INTEGER PRIMARY KEY, name TEXT, open INTEGER, ord INTEGER);
+             CREATE TABLE folder_tab(folder_id INTEGER, tab_id INTEGER, ord INTEGER);
+             CREATE TABLE loose(tab_id INTEGER, ord INTEGER);
+             CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO tab VALUES (1, 'https://a.com', 'A');
+             INSERT INTO loose VALUES (1, 0);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    let mut st = Store::open(&path).unwrap();
+    assert_eq!(st.load().unwrap().loose().len(), 1);
+    st.add_visit("https://a.com", "A", 1).unwrap();
+    assert!(!dir.path().join("cesar.db.bak").exists());
+}
+
+#[test]
+fn save_does_not_erase_history() {
+    let (_d, mut st) = fresh();
+    st.add_visit("https://a.com/", "A", 1).unwrap();
+    st.save(&Sidebar::new()).unwrap();
+    assert_eq!(st.recent_history(10).unwrap().len(), 1);
+}
