@@ -1,0 +1,39 @@
+{
+ "schema": 1,
+ "date": "2026-12-05",
+ "commit": "1920000",
+ "dirty": true,
+ "label": "ab-old-clip",
+ "profile": "profiling",
+ "machine": {
+  "kernel": "7.3.3-100.fc43.x86_64",
+  "cpus": 8,
+  "ram_mb": 7669
+ },
+ "scenarios": {
+  "frame": {
+   "median": {
+    "frame_p50_us": 7443,
+    "frame_p95_us": 7886
+   },
+   "spread_pct": {
+    "frame_p50_us": 0.9,
+    "frame_p95_us": 9.3
+   },
+   "runs": [
+    {
+     "frame_p50_us": 7418,
+     "frame_p95_us": 8587
+    },
+    {
+     "frame_p50_us": 7486,
+     "frame_p95_us": 7886
+    },
+    {
+     "frame_p50_us": 7443,
+     "frame_p95_us": 7850
+    }
+   ]
+  }
+ }
+}

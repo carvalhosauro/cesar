@@ -5,8 +5,10 @@ import importlib.util, json, os, shutil, signal, subprocess, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROFILE = os.environ.get("CESAR_BENCH_PROFILE", "profiling")
-BIN = os.path.join(ROOT, "target", PROFILE, "cesar")
-MCP = os.path.join(ROOT, "target", PROFILE, "cesar-mcp")
+# CESAR_BENCH_TARGET points at another build's target dir (A/B against a worktree).
+TARGET = os.environ.get("CESAR_BENCH_TARGET", os.path.join(ROOT, "target"))
+BIN = os.path.join(TARGET, PROFILE, "cesar")
+MCP = os.path.join(TARGET, PROFILE, "cesar-mcp")
 WORK = os.path.expanduser("~/.cache/cesar-bench/run")
 DATA, CACHE = f"{WORK}/data", f"{WORK}/cache"
 SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid()), "cesar", "agent.sock")

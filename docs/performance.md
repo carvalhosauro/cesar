@@ -32,6 +32,7 @@ O Cesar precisa ser leve, e isso se prova com números. Este documento reúne os
 | `idle1` | 1 aba leve (fixture), parado | CPU, wakeups, disco |
 | `mem1` | 1 aba leve | PSS total, da interface e do processo de página |
 | `render` | abre 50 abas | redesenhos da lateral (p95, máx), salvamentos |
+| `frame` | quadro da página da janela do agente renderizado fora da tela, 120 vezes | tempo por quadro (p50, p95) |
 | `video` | vídeo 480p VP9 local, janela visível | CPU da árvore e da interface, quadros perdidos |
 | `twenty` | 20 sites reais | pico, 90 s, 5 min, processos de página, gravações no banco |
 
@@ -87,3 +88,4 @@ A decodificação já é por hardware (`iHD_drv_video.so` no perfil, sem libvpx/
 
 | Decisão | Números | Commit |
 |---|---|---|
+| Recorte squircle da página só nos 4 cantos (faixas retangulares no resto) | quadro fora da tela: p50 **7443 → 1207 µs**, p95 7886 → 1375 µs (`ab-old-clip` × `ab-new-clip`) | `a088769` |

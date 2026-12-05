@@ -5,8 +5,9 @@ usage:
   bench.py [SCENARIO ...] [--repeat N] [--label L] [--check] [--quick] [--no-build]
   bench.py compare A.json B.json
 
-Scenarios: startup idle0 idle1 mem1 render video twenty (default: all but twenty).
---quick runs only local fixtures (startup idle1 mem1 render), about 2 minutes.
+Scenarios: startup idle0 idle1 mem1 render frame video twenty (default: all but twenty).
+--quick runs only local fixtures (startup idle1 mem1 render frame), about 2 minutes.
+CESAR_BENCH_TARGET=<dir> measures another build (A/B).
 Every run is saved in docs/perf/history/<date>-<commit>-<label>.json (schema 1).
 --check compares the medians with docs/perf/budgets.json and exits 1 when one is over.
 Needs a graphical session and no other Cesar running.
@@ -106,6 +107,20 @@ def scenario_render(quick):
         b.stop(p)
 
 
+def scenario_frame(quick):
+    """The agent window's page frame rendered offscreen 120 times (GSK cost of the frame
+    clip and borders; works with the window covered)."""
+    p, _ = b.start({"CESAR_AGENT_VISIBLE": "1"})
+    try:
+        b.call("tabs_list")
+        time.sleep(2)
+        r = b.agent_call.call("perf_stats", {"frames": 120}, binary=b.MCP)
+        f = json.loads(r["content"][-1]["text"])
+        return {"frame_p50_us": f["frame_p50_us"], "frame_p95_us": f["frame_p95_us"]}
+    finally:
+        b.stop(p)
+
+
 def scenario_video(quick):
     """Local 480p VP9 clip playing in a visible window (skipped when it cannot be shown)."""
     src = os.path.basename(b.ensure_video())
@@ -169,8 +184,8 @@ def scenario_twenty(quick):
 
 
 SCENARIOS = {name[len("scenario_"):]: fn for name, fn in globals().items() if name.startswith("scenario_")}
-DEFAULT = ["startup", "idle0", "idle1", "mem1", "render", "video"]
-QUICK = ["startup", "idle1", "mem1", "render"]
+DEFAULT = ["startup", "idle0", "idle1", "mem1", "render", "frame", "video"]
+QUICK = ["startup", "idle1", "mem1", "render", "frame"]
 
 
 def run(names, repeat, quick):
