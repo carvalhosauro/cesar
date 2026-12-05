@@ -180,6 +180,17 @@ impl Sidebar {
     /// records nothing) when the tab is unknown or ends up where it already was.
     pub fn move_tab(&mut self, tab: TabId, to: Place) -> bool {
         let Some(from) = self.place_of(tab) else { return false };
+        // Dropping on the header of the folder it is already in ("append") changes nothing.
+        if let (Place::Folder(f, _), Place::Folder(g, i)) = (from, to)
+            && f == g
+            && self
+                .folders
+                .iter()
+                .find(|x| x.id == f)
+                .is_some_and(|x| i >= x.tabs.len())
+        {
+            return false;
+        }
         self.detach(tab);
         self.insert_at(tab, to);
         if self.place_of(tab) == Some(from) {
@@ -784,6 +795,19 @@ mod tests {
         assert!(!s.move_tab(a, Place::Loose(1)));
         assert_eq!(s.loose().len(), 2);
         assert!(!s.move_tab(TabId(99), Place::Loose(0)));
+    }
+
+    #[test]
+    fn dropping_on_own_folder_header_is_a_no_op() {
+        let mut s = Sidebar::new();
+        let a = s.new_tab("a");
+        let b = s.new_tab("b");
+        let f = s.create_folder_with(a, "F").unwrap();
+        s.move_to_folder(b, f); // [a, b]
+        let token = s.undo_token();
+        assert!(!s.move_tab(a, Place::Folder(f, 2)));
+        assert_eq!(s.folders()[0].tabs, vec![a, b]);
+        assert_eq!(s.undo_token(), token);
     }
 
     #[test]
