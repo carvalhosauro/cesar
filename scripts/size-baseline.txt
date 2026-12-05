@@ -1,0 +1,5 @@
+# path max-lines: files that were already over the limit when the guardrail was added.
+# These numbers may only go down.
+src/ui/window.rs 2693
+src/ui/sidebar_view.rs 1138
+src/model/sidebar.rs 846

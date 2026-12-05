@@ -20,6 +20,10 @@ webkit6 = "0.6.1"
 regex = "1.13.2"
 tempfile = "3.27.0"
 
+[package.metadata.cargo-machete]
+# soup3 is imported under its library name, `soup`, which cargo-machete does not map back.
+ignored = ["soup3"]
+
 # Deterministic guardrails. Local builds warn; CI runs clippy with -D warnings.
 # Violations that are intentional use #[expect(lint, reason = "...")], never #[allow].
 [lints.rust]
