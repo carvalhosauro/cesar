@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** O Cesar vira um navegador leve com números para provar: orçamentos de memória, CPU, abertura e fluidez medidos por script, otimizações guiadas por essas medidas e um alarme de regressão.
+**Goal:** O Cesar vira um navegador leve com números para provar: orçamentos de memória, CPU, abertura e fluidez medidos por script, otimizações guiadas por essas medidas, e uma rotina (skill do projeto + portão por PR) que obriga toda feature a medir e não piorar.
 
 **Architecture:** Primeiro medir. Contadores leves dentro do app (`src/perf.rs`, desligados por padrão, expostos pela ferramenta MCP `perf_stats`) somados a um script de benchmark (`scripts/bench.py`) que dirige um build de release pelo MCP e lê `/proc`. Depois otimizar só o que os números apontarem, nesta ordem de suspeita: redesenho total da lateral, salvamento total da sessão, abas e processos acordados demais, trabalho na abertura. Cada otimização guarda o número de antes e o de depois em `docs/performance.md`.
 
@@ -25,6 +25,10 @@
 - O benchmark grava JSON em `docs/perf/<data>-<rótulo>.json`. `--check` compara com `docs/perf/budgets.json` e sai ≠ 0 se algum orçamento estourar.
 - Contadores de performance custam zero quando desligados: um `Cell<bool>` checado antes de medir, sem alocação.
 - Nenhuma otimização entra sem o número de antes e o de depois.
+- **Toda execução do benchmark fica no histórico** (`docs/perf/history/<data>-<commit>-<rótulo>.json`). O formato é estável e versionado (`"schema": 1`), para comparar qualquer commit com qualquer outro.
+- **Dois níveis de medida:**
+  - *headless*: microbenchmarks em `cargo test --release`, sem GUI; rodam em segundos e no CI;
+  - *GUI*: `bench.py`, que dirige o app pelo MCP; roda na máquina de referência antes de cada merge.
 
 ## Review Focus
 
@@ -53,7 +57,10 @@
 - `bench.py`:
   - cenários `startup`, `idle1` (1 aba, 60 s), `idle20`, `mem1`, `mem20`, `render` (50 abas → `perf_stats`), `animate`;
   - opções `--repeat N` (mediana), `--label`, `--check`, `--brave` (instruções e medida do PSS da árvore do Brave se ele estiver aberto com os mesmos sites);
-  - CPU por `utime+stime` de `/proc/<pid>/stat` em toda a árvore; memória por PSS de `smaps_rollup`.
+  - CPU por `utime+stime` de `/proc/<pid>/stat` em toda a árvore; memória por PSS de `smaps_rollup`;
+  - por processo: wakeups (trocas de contexto voluntárias e involuntárias de `/proc/<pid>/status`), threads, bytes lidos e gravados (`/proc/<pid>/io`) e número de processos do WebKit;
+  - cada execução vira um JSON no histórico (`schema`, commit, data, máquina, cenários, mediana e dispersão), e `bench.py compare A B` mostra a diferença entre duas execuções;
+  - `--quick`: só `startup`, `idle1` e `mem1` (cerca de 2 min), para o portão de PR.
 - [ ] **Step 1: Testes** — `histogram_percentiles` (1..100 → p50 = 50, p95 = 95, max = 100), `histogram_ring_keeps_recent`, `frame_stats_counts_dropped` (intervalos 16, 17, 40, 16 com limite de 25 → 1), `catalog_has_all_tools` com 15 ferramentas e `perf_stats` presente.
 - [ ] **Step 2–4:** FAIL → implementar → `cargo test --lib` PASS.
 - [ ] **Step 5:** `python3 scripts/bench.py --repeat 3 --label baseline` gera `docs/perf/2026-12-05-baseline.json` e imprime a tabela. Registrar a linha de base em `docs/performance.md`.
@@ -145,7 +152,42 @@
 - `bench.py animate` (`perf_animate fold`/`palette`, 5 execuções) dá os quadros perdidos. Se perder quadros: evitar relayout por quadro (o `WidthClip` muda `width_request` a cada quadro, o que força medida e alocação da lateral inteira) e trocar por transformação no snapshot, com a largura final aplicada só no fim.
 - [ ] **Step 1:** Medir. **Step 2:** Corrigir até zero quadros perdidos a 60 Hz. **Step 3:** Commit `perf: animations without dropped frames`.
 
-### Task 9: Relatório, alarme de regressão e revisão
+### Task 9: Microbenchmarks headless e CI
+
+**Files:** Create `tests/perf_micro.rs`, `.github/workflows/ci.yml`
+
+- `tests/perf_micro.rs` (só com `--release`, ignorados no debug), cada um com orçamento:
+  - `render_plan` (diff da lateral, 500 abas): ≤ 0,2 ms;
+  - `store_save_unchanged`: ≤ 0,1 ms;
+  - `store_save_50_tabs`: ≤ 5 ms;
+  - `search_rank` (1000 entradas de histórico): ≤ 2 ms;
+  - `adblock_convert` (EasyList inteira): ≤ 1,5 s.
+  
+  Mediana de 20 rodadas; falha se passar do orçamento × 1,5 (folga para a máquina do CI).
+- CI no GitHub Actions: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, e `cargo test --release --test perf_micro`, com as dependências GTK/WebKit do Fedora num container `fedora:43`.
+- [ ] **Step 1: Testes** — os microbenchmarks acima, que passam localmente. **Step 2:** Workflow verde num push do branch (`gh run watch`). **Step 3:** Commit `ci: build, tests and headless perf budgets`.
+
+### Task 10: Skill `cesar-perf` e portão por PR
+
+**Files:** Create `.claude/skills/cesar-perf/SKILL.md`, `.claude/skills/cesar-perf/reference.md`, `.github/pull_request_template.md`, `scripts/perf-gate`; Modify `AGENTS.md`/`CLAUDE.md` do projeto (criar se não houver)
+
+- Escrita com a skill `superpowers:writing-skills` (testada com um subagente antes de valer).
+- `SKILL.md`, carregada sempre que uma feature ou PR toca o app:
+  1. antes de codar, ler os orçamentos e os pontos quentes conhecidos;
+  2. ao terminar, `scripts/perf-gate` (microbenchmarks + `bench.py --quick --check`, comparando com a última execução da `main` no histórico);
+  3. se piorou mais de 5 % em qualquer métrica, ou estourou o orçamento: perfilar (`scripts/profile.sh`), explicar a causa no PR e corrigir, ou justificar com aprovação explícita;
+  4. colar a tabela do `compare` no PR.
+- `reference.md`, o conhecimento acumulado:
+  - como cada métrica é medida e onde costuma ir o tempo (WebKit contra o nosso código);
+  - receitas de profiling (perf/flamegraph, `perf_stats`, `perf_animate`, Web Inspector, inspetor do GTK);
+  - armadilhas do GTK/WebKit já encontradas: relayout por quadro, animações CSS infinitas, views escondidas sem tamanho, salvamentos repetidos, fontes periódicas sem dono;
+  - a tabela de decisões com os números que as justificaram.
+- `scripts/perf-gate`: roda tudo, imprime a tabela, sai ≠ 0 se algo regrediu, e salva a execução no histórico com o rótulo da branch.
+- Template de PR com a seção "Performance": tabela do `compare` e checkbox "perf-gate passou".
+- `CLAUDE.md` do projeto: "Toda mudança no app passa pela skill `cesar-perf` antes do merge."
+- [ ] **Step 1:** Escrever a skill (writing-skills: cenário de teste com um subagente que recebe uma feature que piora a performance e precisa pegar a regressão pelo portão). **Step 2:** `scripts/perf-gate` sai 0 na branch e ≠ 0 com uma regressão artificial (`sleep` de 50 ms no redesenho). **Step 3:** Commit `perf: cesar-perf skill and per-PR performance gate`.
+
+### Task 11: Relatório, alarme de regressão e revisão
 
 **Files:** Update `docs/performance.md`, `docs/perf/budgets.json`, `README.md` (números reais)
 
