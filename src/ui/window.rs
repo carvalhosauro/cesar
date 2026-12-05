@@ -108,8 +108,10 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         .icon_name(WINDOW_ICON)
         .default_width(1280)
         .default_height(800)
-        .css_classes(["cesar"])
         .build();
+    // Add, don't replace: the default window classes carry libadwaita's rounded
+    // corners and content clipping.
+    window.add_css_class("cesar");
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     stack.add_named(&empty_page(), Some(EMPTY_PAGE));
     // Thin load bar over the top of the page, shown only while the active page loads.
