@@ -195,3 +195,38 @@ fn save_does_not_erase_history() {
     st.save(&Sidebar::new()).unwrap();
     assert_eq!(st.recent_history(10).unwrap().len(), 1);
 }
+
+#[test]
+fn search_history_ignores_accents_and_case() {
+    let (_d, mut st) = fresh();
+    st.add_visit("https://h.com/", "École Française", 1).unwrap();
+    st.add_visit("https://m.com/", "Escola de Música", 2).unwrap();
+    assert_eq!(st.search_history("ecole", 5).unwrap().len(), 1);
+    assert_eq!(st.search_history("ÉCOLE", 5).unwrap().len(), 1);
+    assert_eq!(st.search_history("musica", 5).unwrap()[0].url, "https://m.com/");
+}
+
+#[test]
+fn v2_history_is_searchable_without_accents_after_upgrade() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("cesar.db");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE tab(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL);
+             CREATE TABLE pin(tab_id INTEGER, ord INTEGER);
+             CREATE TABLE folder(id INTEGER PRIMARY KEY, name TEXT, open INTEGER, ord INTEGER);
+             CREATE TABLE folder_tab(folder_id INTEGER, tab_id INTEGER, ord INTEGER);
+             CREATE TABLE loose(tab_id INTEGER, ord INTEGER);
+             CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE history(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, visited_at INTEGER NOT NULL);
+             CREATE TABLE zoom(site TEXT PRIMARY KEY, level REAL NOT NULL);
+             INSERT INTO history(url, title, visited_at) VALUES ('https://m.com/', 'Música', 1);
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    }
+    let st = Store::open(&path).unwrap();
+    assert_eq!(st.search_history("musica", 5).unwrap().len(), 1);
+    assert!(!dir.path().join("cesar.db.bak").exists());
+}

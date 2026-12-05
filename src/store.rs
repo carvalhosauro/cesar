@@ -5,14 +5,20 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, params};
 
 use crate::model::{Folder, FolderId, Sidebar, Tab, TabId};
+use crate::text::fold;
 
-const SCHEMA_VERSION: i64 = 2;
+/// What history search matches against: url and title, lowercase, no accents.
+fn search_text(url: &str, title: &str) -> String {
+    fold(&format!("{url} {title}"))
+}
+
+const SCHEMA_VERSION: i64 = 3;
 /// Session tables, rewritten on every save.
 const TABLES: [&str; 6] = ["tab", "pin", "folder", "folder_tab", "loose", "meta"];
 /// Tables added in schema v2; `save` never touches them.
 const V2_TABLES: [&str; 2] = ["history", "zoom"];
 const V2_SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, visited_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, visited_at INTEGER NOT NULL, search_text TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS history_visited ON history(visited_at);
 CREATE TABLE IF NOT EXISTS zoom(site TEXT PRIMARY KEY, level REAL NOT NULL);
 ";
@@ -104,6 +110,13 @@ impl Store {
                 conn.execute_batch(V2_SCHEMA)?;
                 conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
+            2 => {
+                Self::require_tables(&conn, &TABLES)?;
+                Self::require_tables(&conn, &V2_TABLES)?;
+                conn.execute_batch("ALTER TABLE history ADD COLUMN search_text TEXT NOT NULL DEFAULT ''")?;
+                Self::backfill_search_text(&conn)?;
+                conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
             SCHEMA_VERSION => {
                 Self::require_tables(&conn, &TABLES)?;
                 Self::require_tables(&conn, &V2_TABLES)?;
@@ -111,6 +124,21 @@ impl Store {
             _ => return Err(StoreError::Sqlite(rusqlite::Error::InvalidQuery)),
         }
         Ok(conn)
+    }
+
+    /// Fills `search_text` (folded url + title) for rows written before schema v3.
+    fn backfill_search_text(conn: &Connection) -> Result<(), StoreError> {
+        let rows: Vec<(i64, String, String)> = conn
+            .prepare("SELECT id, url, title FROM history")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        for (id, url, title) in rows {
+            conn.execute(
+                "UPDATE history SET search_text = ?1 WHERE id = ?2",
+                params![search_text(&url, &title), id],
+            )?;
+        }
+        Ok(())
     }
 
     fn require_tables(conn: &Connection, names: &[&str]) -> Result<(), StoreError> {
@@ -141,14 +169,14 @@ impl Store {
         match last {
             Some((id, last_url, last_at)) if last_url == url && at - last_at < VISIT_COLLAPSE_SECS => {
                 self.conn.execute(
-                    "UPDATE history SET title = ?1, visited_at = ?2 WHERE id = ?3",
-                    params![title, at, id],
+                    "UPDATE history SET title = ?1, visited_at = ?2, search_text = ?3 WHERE id = ?4",
+                    params![title, at, search_text(url, title), id],
                 )?;
             }
             _ => {
                 self.conn.execute(
-                    "INSERT INTO history(url, title, visited_at) VALUES (?1, ?2, ?3)",
-                    params![url, title, at],
+                    "INSERT INTO history(url, title, visited_at, search_text) VALUES (?1, ?2, ?3, ?4)",
+                    params![url, title, at, search_text(url, title)],
                 )?;
             }
         }
@@ -171,10 +199,10 @@ impl Store {
 
     /// Distinct URLs whose URL or title contains `query`, newest first.
     pub fn search_history(&self, query: &str, limit: usize) -> Result<Vec<HistoryEntry>, StoreError> {
-        let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+        let pattern = format!("%{}%", fold(query).replace('%', "\\%").replace('_', "\\_"));
         self.history_query(
             "SELECT url, title, MAX(visited_at) AS at FROM history
-             WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
+             WHERE search_text LIKE ?1 ESCAPE '\\'
              GROUP BY url ORDER BY at DESC LIMIT ?2",
             &[&pattern, &(limit as i64)],
         )
