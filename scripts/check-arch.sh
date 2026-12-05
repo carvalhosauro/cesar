@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 fail=0
 violation() {
   echo "arch: $1" >&2
-  echo "$2" | sed 's/^/  /' >&2
+  while IFS= read -r line; do printf '  %s\n' "$line"; done <<< "$2" >&2
   fail=1
 }
 

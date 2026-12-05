@@ -1,0 +1,16 @@
+# cargo-mutants: mutation testing for the pure core. UI code has no automated tests
+# (GTK/WebKit), so mutating it would only report noise.
+exclude_globs = [
+    "src/ui/**",
+    "src/main.rs",
+    "src/webkit_factory.rs",
+    "src/adblock/blocker.rs",
+    "src/bin/**",
+]
+timeout_multiplier = 3.0
+# Equivalent mutants: `>`/`<` vs `>=`/`<=` against `current ± EPSILON` only differ when a
+# float lands exactly on step ± 1e-6, which no real zoom level does.
+exclude_re = [
+    'src/zoom\.rs:13:\d+: replace > with >= in step',
+    'src/zoom\.rs:20:\d+: replace < with <= in step',
+]
