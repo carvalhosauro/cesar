@@ -327,11 +327,6 @@ fn install_shortcuts(inner: &Shared) {
             Key::r | Key::R if ctrl && !shift => reload_active(&inner),
             Key::F5 => reload_active(&inner),
             Key::F12 => toggle_inspector(&inner),
-            Key::k | Key::K if ctrl => {
-                let from = inner.sidebar_view.address_anchor();
-                inner.palette.open(PaletteMode::Commands, "", from.as_ref());
-            }
-            Key::y | Key::Y if ctrl => toggle_history(&inner),
             Key::equal | Key::plus | Key::KP_Add if ctrl => zoom_active(&inner, 1),
             Key::minus | Key::KP_Subtract if ctrl => zoom_active(&inner, -1),
             Key::_0 | Key::KP_0 if ctrl => zoom_active(&inner, 0),
@@ -341,6 +336,34 @@ fn install_shortcuts(inner: &Shared) {
         }
         gtk::glib::Propagation::Stop
     });
+    inner.window.add_controller(keys);
+
+    // Ctrl+K and Ctrl+Y run in the bubble phase: web apps that use them (Slack/GitHub
+    // quick switcher, Docs redo) get them first; otherwise they reach Cesar.
+    let late = gtk::EventControllerKey::new();
+    late.set_propagation_phase(gtk::PropagationPhase::Bubble);
+    let weak = Rc::downgrade(inner);
+    late.connect_key_pressed(move |_, key, _, state| {
+        use gtk::gdk::{Key, ModifierType};
+        let Some(inner) = weak.upgrade() else {
+            return gtk::glib::Propagation::Proceed;
+        };
+        if !state.contains(ModifierType::CONTROL_MASK) {
+            return gtk::glib::Propagation::Proceed;
+        }
+        match key {
+            Key::k | Key::K => {
+                let from = inner.sidebar_view.address_anchor();
+                inner.palette.open(PaletteMode::Commands, "", from.as_ref());
+            }
+            Key::y | Key::Y => toggle_history(&inner),
+            _ => return gtk::glib::Propagation::Proceed,
+        }
+        gtk::glib::Propagation::Stop
+    });
+    inner.window.add_controller(late);
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(inner);
     keys.connect_key_released(move |_, key, _, _| {
         if matches!(key, gtk::gdk::Key::Control_L | gtk::gdk::Key::Control_R)
@@ -826,6 +849,10 @@ fn on_palette_pick(inner: &Shared, mode: PaletteMode, pick: PalettePick) {
             refresh(inner);
         }
         PalettePick::Command(c) => run_command(inner, c),
+    }
+    // A pick that shows a page gives that page the keyboard.
+    if let Some(view) = active_view(inner) {
+        view.grab_focus();
     }
 }
 

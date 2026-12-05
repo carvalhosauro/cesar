@@ -134,6 +134,11 @@ struct State {
     selected: Cell<usize>,
     open: Cell<bool>,
     animation: RefCell<Option<adw::TimedAnimation>>,
+    /// Last selection change came from the keyboard: rows sliding under a still pointer
+    /// must not steal the selection back.
+    keyboard_nav: Cell<bool>,
+    /// Widget that had focus before opening; it gets focus back on close.
+    prev_focus: RefCell<Option<gtk::Widget>>,
 }
 
 #[derive(Clone)]
@@ -142,6 +147,7 @@ pub struct Palette {
     anim: AnimBin,
     entry: gtk::Entry,
     list: gtk::Box,
+    scroller: gtk::ScrolledWindow,
     title: gtk::Label,
     state: Rc<State>,
     provider: Rc<Provider>,
@@ -216,6 +222,7 @@ impl Palette {
             anim,
             entry,
             list,
+            scroller,
             title,
             state: Rc::new(State {
                 mode: Cell::new(PaletteMode::NewTab),
@@ -224,6 +231,8 @@ impl Palette {
                 selected: Cell::new(0),
                 open: Cell::new(false),
                 animation: RefCell::new(None),
+                keyboard_nav: Cell::new(false),
+                prev_focus: RefCell::new(None),
             }),
             provider: Rc::new(provider),
             on_pick: Rc::new(on_pick),
@@ -247,10 +256,19 @@ impl Palette {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let p = self.clone();
         keys.connect_key_pressed(move |_, key, _, _| {
+            if !p.state.open.get() {
+                return glib::Propagation::Stop; // closing: ignore late keys
+            }
             match key {
                 gdk::Key::Escape => p.close(),
-                gdk::Key::Down => p.select(p.state.selected.get() + 1),
-                gdk::Key::Up => p.select(p.state.selected.get().saturating_sub(1)),
+                gdk::Key::Down => {
+                    p.state.keyboard_nav.set(true);
+                    p.select(p.state.selected.get() + 1);
+                }
+                gdk::Key::Up => {
+                    p.state.keyboard_nav.set(true);
+                    p.select(p.state.selected.get().saturating_sub(1));
+                }
                 gdk::Key::Return | gdk::Key::KP_Enter => p.activate(p.state.selected.get()),
                 _ => return glib::Propagation::Proceed,
             }
@@ -271,11 +289,21 @@ impl Palette {
             }
         });
         self.root.add_controller(click);
+        // Real pointer movement hands selection back to the mouse.
+        let moved = gtk::EventControllerMotion::new();
+        let p = self.clone();
+        moved.connect_motion(move |_, _, _| p.state.keyboard_nav.set(false));
+        self.root.add_controller(moved);
     }
 
     /// Opens (or switches the mode of) the palette, growing from `from`.
     pub fn open(&self, mode: PaletteMode, initial: &str, from: Option<&gtk::Widget>) {
         let was_open = self.state.open.replace(true);
+        if !was_open {
+            let focus = self.root.root().and_then(|r| gtk::prelude::RootExt::focus(&r));
+            self.state.prev_focus.replace(focus);
+            self.root.set_can_target(true);
+        }
         self.state.mode.set(mode);
         self.title.set_label(match mode {
             PaletteMode::Commands => "Comandos",
@@ -311,6 +339,10 @@ impl Palette {
     pub fn close(&self) {
         if !self.state.open.replace(false) {
             return;
+        }
+        self.root.set_can_target(false);
+        if let Some(w) = self.state.prev_focus.take() {
+            w.grab_focus();
         }
         self.animate(0.0, CLOSE_MS, adw::Easing::EaseInCubic, true);
     }
@@ -406,7 +438,11 @@ impl Palette {
             bin.set_child(Some(&button));
             let motion = gtk::EventControllerMotion::new();
             let p = self.clone();
-            motion.connect_enter(move |_, _, _| p.select(i));
+            motion.connect_enter(move |_, _, _| {
+                if !p.state.keyboard_nav.get() {
+                    p.select(i);
+                }
+            });
             bin.add_controller(motion);
             self.list.append(&bin);
             rows.push(bin);
@@ -436,9 +472,22 @@ impl Palette {
         for (i, r) in rows.iter().enumerate() {
             r.set_background(if i == index { Some(selected_bg()) } else { None });
         }
+        // Keep the selected row visible when the list scrolls.
+        if let Some(bounds) = rows[index].compute_bounds(&self.list) {
+            let adj = self.scroller.vadjustment();
+            let (top, bottom) = (bounds.y() as f64, (bounds.y() + bounds.height()) as f64);
+            if top < adj.value() {
+                adj.set_value(top);
+            } else if bottom > adj.value() + adj.page_size() {
+                adj.set_value(bottom - adj.page_size());
+            }
+        }
     }
 
     fn activate(&self, index: usize) {
+        if !self.state.open.get() {
+            return; // already closing: a double click or second Enter must not pick twice
+        }
         let pick = self.state.items.borrow().get(index).map(|i| i.pick.clone());
         let Some(pick) = pick else { return };
         let mode = self.state.mode.get();

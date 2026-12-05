@@ -26,6 +26,10 @@ pub struct HistoryPanel {
     provider: Rc<Provider>,
     on_open: Rc<dyn Fn(String)>,
     on_clear: Rc<dyn Fn(Option<i64>)>,
+    /// Rows shown (row widget, url) and the keyboard-selected one.
+    rows: Rc<std::cell::RefCell<Vec<(SquircleBin, String)>>>,
+    selected: Rc<std::cell::Cell<Option<usize>>>,
+    prev_focus: Rc<std::cell::RefCell<Option<gtk::Widget>>>,
 }
 
 fn now() -> i64 {
@@ -155,7 +159,35 @@ impl HistoryPanel {
             provider: Rc::new(provider),
             on_open: Rc::new(on_open),
             on_clear: Rc::new(on_clear),
+            rows: Rc::new(std::cell::RefCell::new(Vec::new())),
+            selected: Rc::new(std::cell::Cell::new(None)),
+            prev_focus: Rc::new(std::cell::RefCell::new(None)),
         };
+        // Keyboard: Esc closes from anywhere in the panel; ↑↓ move through the rows; Enter opens.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let p = panel.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let count = p.rows.borrow().len();
+            match key {
+                gdk::Key::Escape => p.hide(),
+                gdk::Key::Down if count > 0 => p.select(p.selected.get().map_or(0, |i| (i + 1).min(count - 1))),
+                gdk::Key::Up if count > 0 => p.select(p.selected.get().map_or(0, |i| i.saturating_sub(1))),
+                gdk::Key::Return | gdk::Key::KP_Enter => {
+                    let url = p
+                        .selected
+                        .get()
+                        .and_then(|i| p.rows.borrow().get(i).map(|(_, u)| u.clone()));
+                    match url {
+                        Some(u) => (p.on_open)(u),
+                        None => return glib::Propagation::Proceed,
+                    }
+                }
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        panel.revealer.add_controller(keys);
         for (label, since, class) in [
             ("Última hora", 1, "flat"),
             ("Hoje", 2, "flat"),
@@ -199,6 +231,8 @@ impl HistoryPanel {
     }
 
     pub fn show(&self) {
+        let focus = self.revealer.root().and_then(|r| gtk::prelude::RootExt::focus(&r));
+        self.prev_focus.replace(focus);
         self.search.set_text("");
         self.footer.set_visible_child_name("ask");
         self.refresh();
@@ -211,6 +245,16 @@ impl HistoryPanel {
     pub fn hide(&self) {
         self.revealer.set_transition_duration(CLOSE_MS);
         self.revealer.set_reveal_child(false);
+        if let Some(w) = self.prev_focus.take() {
+            w.grab_focus();
+        }
+    }
+
+    fn select(&self, index: usize) {
+        self.selected.set(Some(index));
+        for (i, (row, _)) in self.rows.borrow().iter().enumerate() {
+            row.set_background(if i == index { Some(selected_bg()) } else { None });
+        }
     }
 
     pub fn refresh(&self) {
@@ -218,6 +262,8 @@ impl HistoryPanel {
         while let Some(c) = self.list.first_child() {
             self.list.remove(&c);
         }
+        self.rows.borrow_mut().clear();
+        self.selected.set(None);
         if entries.is_empty() {
             self.list.append(
                 &gtk::Label::builder()
@@ -317,6 +363,7 @@ impl HistoryPanel {
             });
             bin.add_controller(motion);
             self.list.append(&bin);
+            self.rows.borrow_mut().push((bin.clone(), e.url.clone()));
         }
     }
 }
