@@ -1901,7 +1901,29 @@ fn request_render(inner: &Shared) {
     });
 }
 
+/// Redraws the sidebar. With counters on, the whole call is timed (everything here runs
+/// on every page event, not just the widget work), as a rebuild or as a patch.
 fn render_sidebar(inner: &Shared) {
+    if !crate::perf::enabled() {
+        draw_sidebar(inner);
+        return;
+    }
+    let started = std::time::Instant::now();
+    let rebuilt = draw_sidebar(inner);
+    let us = started.elapsed().as_micros() as u64;
+    crate::perf::count(|c| {
+        if rebuilt {
+            c.renders_full += 1;
+            c.render_us.record(us);
+        } else {
+            c.renders_rows += 1;
+            c.render_rows_us.record(us);
+        }
+    });
+}
+
+/// Returns whether the sidebar was rebuilt (otherwise patched or left as is).
+fn draw_sidebar(inner: &Shared) -> bool {
     let nav = match active_view(inner) {
         Some(v) => NavState {
             host: v
@@ -1938,21 +1960,13 @@ fn render_sidebar(inner: &Shared) {
     let (s, icons) = (inner.sidebar.borrow(), inner.icons.borrow());
     let patched = match plan {
         crate::model::render_diff::RenderPlan::Nothing => true,
-        crate::model::render_diff::RenderPlan::Rows(ids) => crate::perf::time(
-            |c| &mut c.render_rows_us,
-            || inner.sidebar_view.update_rows(&s, &ids, &icons),
-        ),
+        crate::model::render_diff::RenderPlan::Rows(ids) => inner.sidebar_view.update_rows(&s, &ids, &icons),
         crate::model::render_diff::RenderPlan::Rebuild => false,
     };
-    if patched {
-        crate::perf::count(|c| c.renders_rows += 1);
-    } else {
-        crate::perf::count(|c| c.renders_full += 1);
-        crate::perf::time(
-            |c| &mut c.render_us,
-            || inner.sidebar_view.render(&s, inner.folded.get(), &nav, &icons),
-        );
+    if !patched {
+        inner.sidebar_view.render(&s, inner.folded.get(), &nav, &icons);
     }
     drop((s, icons));
     inner.drawn.replace(Some(next));
+    !patched
 }
