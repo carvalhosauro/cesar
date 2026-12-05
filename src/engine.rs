@@ -28,6 +28,10 @@ impl<F: ViewFactory> Engine<F> {
         self.views.entry(id).or_insert_with(|| factory.create(url)).clone()
     }
 
+    pub fn view(&self, id: TabId) -> Option<&F::View> {
+        self.views.get(&id)
+    }
+
     pub fn factory(&self) -> &F {
         &self.factory
     }

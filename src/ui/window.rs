@@ -9,10 +9,10 @@ use webkit6::prelude::*;
 
 use super::address_dialog::ask_address;
 use super::metrics::*;
-use super::sidebar_view::{Icons, NavState, SidebarAction, SidebarView};
+use super::sidebar_view::{Icons, MenuTarget, NavState, SidebarAction, SidebarView};
 use super::squircle_bin::SquircleBin;
 use crate::engine::Engine;
-use crate::model::{Sidebar, TabId};
+use crate::model::{FolderId, Sidebar, TabId};
 use crate::profile::profile_paths;
 use crate::store::Store;
 use crate::url_input::{SearchEngine, normalize_input};
@@ -40,6 +40,8 @@ struct Inner {
     icons_requested: RefCell<std::collections::HashSet<TabId>>,
     /// Ctrl+Tab in progress: the recent-order snapshot and the position reached.
     tab_cycle: RefCell<Option<(Vec<TabId>, usize)>>,
+    /// The open right-click menu, parented to the sidebar.
+    menu: RefCell<Option<gtk::PopoverMenu>>,
 }
 
 type Shared = Rc<Inner>;
@@ -114,6 +116,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             icons: RefCell::new(Icons::new()),
             icons_requested: RefCell::new(std::collections::HashSet::new()),
             tab_cycle: RefCell::new(None),
+            menu: RefCell::new(None),
         }
     });
 
@@ -123,6 +126,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     inner.toasts.set_child(Some(&layout));
     window.set_content(Some(&inner.toasts));
     install_shortcuts(&inner);
+    install_menu_actions(&inner);
     // The window owns this closure, and the closure owns the only strong reference to
     // `inner`: the app state lives exactly as long as the window. Every other callback
     // holds a weak reference.
@@ -327,12 +331,196 @@ fn handle(inner: &Shared, action: SidebarAction) {
                 v.go_forward();
             }
         }
+        SidebarAction::ContextMenu(target, x, y) => {
+            show_menu(inner, target, x, y);
+            return;
+        }
         SidebarAction::ToggleFold => {
             toggle_fold(inner);
             return;
         }
     }
     refresh(inner);
+}
+
+fn menu_item(label: &str, action: &str, target: gtk::glib::Variant, accel: Option<&str>) -> gtk::gio::MenuItem {
+    let item = gtk::gio::MenuItem::new(Some(label), None);
+    item.set_action_and_target_value(Some(action), Some(&target));
+    if let Some(a) = accel {
+        item.set_attribute_value("accel", Some(&a.to_variant()));
+    }
+    item
+}
+
+/// Right-click menu for a tab, pin or folder.
+fn show_menu(inner: &Shared, target: MenuTarget, x: f64, y: f64) {
+    use gtk::glib::variant::ToVariant;
+    let menu = gtk::gio::Menu::new();
+    let s = inner.sidebar.borrow();
+    match target {
+        MenuTarget::Tab(id) | MenuTarget::Pin(id) => {
+            let v = id.0.to_variant();
+            let pinned = s.pins().contains(&id);
+            let in_folder = s.folders().iter().any(|f| f.tabs.contains(&id));
+            let top = gtk::gio::Menu::new();
+            if pinned {
+                top.append_item(&menu_item("Desafixar", "cesar.unpin", v.clone(), Some("<Control>d")));
+            } else {
+                top.append_item(&menu_item("Fixar", "cesar.pin", v.clone(), Some("<Control>d")));
+                top.append_item(&menu_item(
+                    "Nova pasta com esta aba",
+                    "cesar.new-folder",
+                    v.clone(),
+                    None,
+                ));
+                let folders: Vec<_> = s.folders().iter().filter(|f| !f.tabs.contains(&id)).collect();
+                if !folders.is_empty() {
+                    let sub = gtk::gio::Menu::new();
+                    for f in folders {
+                        sub.append_item(&menu_item(
+                            &f.name,
+                            "cesar.move-to-folder",
+                            (id.0, f.id.0).to_variant(),
+                            None,
+                        ));
+                    }
+                    top.append_submenu(Some("Mover para pasta"), &sub);
+                }
+                if in_folder {
+                    top.append_item(&menu_item(
+                        "Tirar da pasta",
+                        "cesar.remove-from-folder",
+                        v.clone(),
+                        None,
+                    ));
+                }
+            }
+            menu.append_section(None, &top);
+            let mid = gtk::gio::Menu::new();
+            mid.append_item(&menu_item(
+                "Copiar endereço",
+                "cesar.copy-url",
+                v.clone(),
+                Some("<Control><Shift>c"),
+            ));
+            mid.append_item(&menu_item("Recarregar", "cesar.reload", v.clone(), Some("<Control>r")));
+            menu.append_section(None, &mid);
+            let end = gtk::gio::Menu::new();
+            end.append_item(&menu_item("Fechar", "cesar.close", v.clone(), Some("<Control>w")));
+            if s.loose().contains(&id) && s.loose().len() > 1 {
+                end.append_item(&menu_item("Fechar as outras abas", "cesar.close-others", v, None));
+            }
+            menu.append_section(None, &end);
+        }
+        MenuTarget::Folder(fid) => {
+            let v = fid.0.to_variant();
+            let open = s.folders().iter().any(|f| f.id == fid && f.open);
+            menu.append_item(&menu_item(
+                if open { "Fechar pasta" } else { "Abrir pasta" },
+                "cesar.toggle-folder",
+                v.clone(),
+                None,
+            ));
+            menu.append_item(&menu_item(
+                "Apagar pasta (as abas voltam para a lista)",
+                "cesar.delete-folder",
+                v,
+                None,
+            ));
+        }
+    }
+    drop(s);
+    if let Some(old) = inner.menu.take() {
+        old.unparent();
+    }
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    popover.set_parent(inner.sidebar_view.widget());
+    popover.set_has_arrow(false);
+    popover.set_halign(gtk::Align::Start);
+    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.popup();
+    inner.menu.replace(Some(popover));
+}
+
+/// Actions behind the right-click menus (`cesar.*`, tab/folder id as parameter).
+fn install_menu_actions(inner: &Shared) {
+    let group = gtk::gio::SimpleActionGroup::new();
+    let tab_action = |name: &str, run: fn(&Shared, TabId)| {
+        let action = gtk::gio::SimpleAction::new(name, Some(gtk::glib::VariantTy::UINT64));
+        let weak = Rc::downgrade(inner);
+        action.connect_activate(move |_, param| {
+            if let (Some(inner), Some(id)) = (weak.upgrade(), param.and_then(|p| p.get::<u64>())) {
+                run(&inner, TabId(id));
+            }
+        });
+        group.add_action(&action);
+    };
+    tab_action("pin", |i, id| handle(i, SidebarAction::Pin(id)));
+    tab_action("unpin", |i, id| handle(i, SidebarAction::Unpin(id)));
+    tab_action("close", |i, id| handle(i, SidebarAction::Close(id)));
+    tab_action("close-others", |i, id| {
+        let before: Vec<TabId> = i.sidebar.borrow().loose().to_vec();
+        let n = i.sidebar.borrow_mut().close_others(id);
+        for t in before.into_iter().filter(|t| *t != id) {
+            drop_view(i, t);
+        }
+        if n > 0 {
+            toast(
+                i,
+                &if n == 1 {
+                    "1 aba arquivada".to_string()
+                } else {
+                    format!("{n} abas arquivadas")
+                },
+            );
+        }
+        refresh(i);
+    });
+    tab_action("copy-url", |i, id| {
+        let url = i.sidebar.borrow().tab(id).map(|t| t.url.clone());
+        if let Some(url) = url {
+            i.window.clipboard().set_text(&url);
+        }
+    });
+    tab_action("reload", |i, id| {
+        if let Some(view) = i.engine.borrow().view(id) {
+            view.reload();
+        }
+    });
+    tab_action("new-folder", |i, id| {
+        i.sidebar.borrow_mut().create_folder_with(id, "Nova pasta");
+        refresh(i);
+    });
+    tab_action("remove-from-folder", |i, id| {
+        i.sidebar.borrow_mut().move_to_loose(id);
+        refresh(i);
+    });
+    let folder_action = |name: &str, run: fn(&Shared, FolderId)| {
+        let action = gtk::gio::SimpleAction::new(name, Some(gtk::glib::VariantTy::UINT64));
+        let weak = Rc::downgrade(inner);
+        action.connect_activate(move |_, param| {
+            if let (Some(inner), Some(id)) = (weak.upgrade(), param.and_then(|p| p.get::<u64>())) {
+                run(&inner, FolderId(id));
+            }
+        });
+        group.add_action(&action);
+    };
+    folder_action("toggle-folder", |i, id| handle(i, SidebarAction::ToggleFolder(id)));
+    folder_action("delete-folder", |i, id| {
+        i.sidebar.borrow_mut().delete_folder(id);
+        refresh(i);
+    });
+    let move_action =
+        gtk::gio::SimpleAction::new("move-to-folder", Some(&gtk::glib::VariantType::new("(tt)").unwrap()));
+    let weak = Rc::downgrade(inner);
+    move_action.connect_activate(move |_, param| {
+        if let (Some(inner), Some((tab, folder))) = (weak.upgrade(), param.and_then(|p| p.get::<(u64, u64)>())) {
+            inner.sidebar.borrow_mut().move_to_folder(TabId(tab), FolderId(folder));
+            refresh(&inner);
+        }
+    });
+    group.add_action(&move_action);
+    inner.window.insert_action_group("cesar", Some(&group));
 }
 
 /// Ctrl+Tab / Ctrl+Shift+Tab: moves through tabs by most recent use while Ctrl is held.
@@ -516,6 +704,9 @@ fn toggle_fold(inner: &Shared) {
             inner.sidebar_view.set_animating(false);
             inner.folded.set(folding);
             render_sidebar(&inner);
+            if folding {
+                inner.sidebar_view.fade_in();
+            }
         }
     });
 }

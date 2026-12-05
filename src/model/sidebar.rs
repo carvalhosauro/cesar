@@ -147,6 +147,65 @@ impl Sidebar {
         id
     }
 
+    /// Creates an open folder at the end of the folder list holding `tab`.
+    pub fn create_folder_with(&mut self, tab: TabId, name: &str) -> Option<FolderId> {
+        if !self.tabs.contains_key(&tab) {
+            return None;
+        }
+        let f = self.add_folder(name);
+        self.move_to_folder(tab, f);
+        self.toggle_folder(f);
+        Some(f)
+    }
+
+    /// Moves a tab (from a folder or the pins) to the top of the loose tabs.
+    pub fn move_to_loose(&mut self, tab: TabId) -> bool {
+        if !self.tabs.contains_key(&tab) {
+            return false;
+        }
+        self.detach(tab);
+        self.loose.insert(0, tab);
+        true
+    }
+
+    /// Removes the folder; its tabs go to the top of the loose tabs, in folder order.
+    pub fn delete_folder(&mut self, id: FolderId) -> bool {
+        let Some(i) = self.folders.iter().position(|f| f.id == id) else {
+            return false;
+        };
+        let folder = self.folders.remove(i);
+        for (k, tab) in folder.tabs.into_iter().enumerate() {
+            self.loose.insert(k, tab);
+        }
+        true
+    }
+
+    /// Archives every loose tab except `keep`. Returns how many were archived.
+    pub fn close_others(&mut self, keep: TabId) -> usize {
+        let previous = self.active;
+        let others: Vec<(usize, TabId)> = self
+            .loose
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, id)| id != keep)
+            .collect();
+        if others.is_empty() {
+            return 0;
+        }
+        let removed: Vec<(Tab, Place)> = others
+            .iter()
+            .map(|&(i, id)| (self.tabs.remove(&id).expect("tab present"), Place::Loose(i)))
+            .collect();
+        self.loose.retain(|id| self.tabs.contains_key(id));
+        self.recent.retain(|id| self.tabs.contains_key(id));
+        if self.active.is_some_and(|a| !self.tabs.contains_key(&a)) {
+            self.active = Some(keep).filter(|k| self.tabs.contains_key(k));
+        }
+        self.remember(UndoEntry::Reinsert(removed, previous));
+        others.len()
+    }
+
     pub fn move_to_folder(&mut self, tab: TabId, folder: FolderId) -> bool {
         if !self.tabs.contains_key(&tab) || !self.folders.iter().any(|f| f.id == folder) {
             return false;
@@ -535,6 +594,60 @@ mod tests {
         };
         let s = Sidebar::from_parts(vec![t(1), t(2)], vec![TabId(1)], vec![], vec![TabId(2)], Some(TabId(2)));
         assert_eq!(s.recent_order(), vec![TabId(2), TabId(1)]);
+    }
+
+    #[test]
+    fn create_folder_with_moves_the_tab_into_a_new_open_folder() {
+        let mut s = Sidebar::new();
+        let a = s.new_tab("a");
+        let f = s.create_folder_with(a, "Nova pasta").unwrap();
+        assert!(s.loose().is_empty());
+        assert_eq!(s.folders()[0].id, f);
+        assert_eq!(s.folders()[0].tabs, vec![a]);
+        assert!(s.folders()[0].open);
+        assert!(s.create_folder_with(TabId(99), "x").is_none());
+    }
+
+    #[test]
+    fn delete_folder_sends_its_tabs_to_the_top_of_loose() {
+        let mut s = Sidebar::new();
+        let x = s.new_tab("x");
+        let a = s.new_tab("a");
+        let b = s.new_tab("b");
+        let f = s.add_folder("F");
+        s.move_to_folder(a, f);
+        s.move_to_folder(b, f);
+        assert!(s.delete_folder(f));
+        assert!(s.folders().is_empty());
+        assert_eq!(s.loose(), &[a, b, x]);
+        assert!(!s.delete_folder(f));
+    }
+
+    #[test]
+    fn close_others_keeps_pins_folders_and_the_kept_tab_and_is_undoable() {
+        let mut s = Sidebar::new();
+        let p = s.new_tab("p");
+        s.pin(p);
+        let a = s.new_tab("a");
+        let b = s.new_tab("b");
+        let c = s.new_tab("c");
+        assert_eq!(s.close_others(b), 2);
+        assert_eq!(s.loose(), &[b]);
+        assert_eq!(s.pins(), &[p]);
+        assert!(s.undo());
+        assert_eq!(s.loose(), &[c, b, a]);
+    }
+
+    #[test]
+    fn move_to_loose_takes_a_tab_out_of_its_folder_to_the_top() {
+        let mut s = Sidebar::new();
+        let x = s.new_tab("x");
+        let a = s.new_tab("a");
+        let f = s.create_folder_with(a, "F").unwrap();
+        assert!(s.move_to_loose(a));
+        assert!(s.folders().iter().find(|g| g.id == f).unwrap().tabs.is_empty());
+        assert_eq!(s.loose(), &[a, x]);
+        assert!(!s.move_to_loose(TabId(99)));
     }
 
     #[test]

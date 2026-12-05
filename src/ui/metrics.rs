@@ -15,7 +15,10 @@ pub const PIN_RADIUS: f64 = 10.0;
 pub const ROW_RADIUS: f64 = 8.0;
 pub const FAVICON_RADIUS: f64 = 4.0;
 pub const CLEAR_RADIUS: f64 = 6.0;
+/// Half of the 32 px icon button: a round hover background.
+pub const ICON_HOVER_RADIUS: f64 = 16.0;
 pub const FOLD_ANIMATION_MS: u32 = 320;
+pub const LAYOUT_FADE_MS: u32 = 140;
 pub const TOAST_SECONDS: u32 = 4;
 pub const SAVE_DEBOUNCE_MS: u64 = 500;
 

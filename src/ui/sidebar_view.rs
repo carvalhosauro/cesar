@@ -7,10 +7,22 @@ use adw::prelude::*;
 use gtk::{gdk, pango};
 
 use super::metrics::*;
+use super::panel_icon::PanelIcon;
 use super::squircle_bin::SquircleBin;
+use super::width_clip::WidthClip;
 use crate::model::{Folder, FolderId, Sidebar, Tab, TabId};
 
+/// What a right-click was on.
+#[derive(Clone, Copy)]
+pub enum MenuTarget {
+    Tab(TabId),
+    Pin(TabId),
+    Folder(FolderId),
+}
+
 pub enum SidebarAction {
+    /// Right-click; coordinates are relative to the sidebar widget.
+    ContextMenu(MenuTarget, f64, f64),
     Activate(TabId),
     Close(TabId),
     Pin(TabId),
@@ -37,6 +49,7 @@ type OnAction = Rc<dyn Fn(SidebarAction)>;
 pub type Icons = std::collections::HashMap<TabId, gdk::Texture>;
 
 pub struct SidebarView {
+    clip: WidthClip,
     root: gtk::Box,
     body: gtk::Box,
     nav_buttons: gtk::Box,
@@ -54,6 +67,15 @@ fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
         .css_classes(["flat", "icon-button"])
         .valign(gtk::Align::Center)
         .build()
+}
+
+/// Wraps an icon button in a round hover background (radius = half the 32 px button).
+fn round_hover(button: &gtk::Button) -> SquircleBin {
+    let bin = hover_bin(ICON_HOVER_RADIUS, None);
+    bin.set_child(Some(button));
+    bin.set_valign(gtk::Align::Center);
+    bin.set_halign(gtk::Align::Center);
+    bin
 }
 
 fn emit(on: &OnAction, button: &gtk::Button, make: impl Fn() -> SidebarAction + 'static) {
@@ -147,14 +169,15 @@ impl SidebarView {
             .spacing(2)
             .build();
         let fold = icon_button("cesar-sidebar", "Dobrar coluna · Ctrl+S");
+        PanelIcon::for_button(&fold);
         emit(&on_action, &fold, || SidebarAction::ToggleFold);
         let back = icon_button("go-previous-symbolic", "Voltar · Alt+←");
         emit(&on_action, &back, || SidebarAction::Back);
         let forward = icon_button("go-next-symbolic", "Avançar · Alt+→");
         emit(&on_action, &forward, || SidebarAction::Forward);
-        nav_buttons.append(&fold);
-        nav_buttons.append(&back);
-        nav_buttons.append(&forward);
+        nav_buttons.append(&round_hover(&fold));
+        nav_buttons.append(&round_hover(&back));
+        nav_buttons.append(&round_hover(&forward));
         top.append(&nav_buttons);
         let handle = gtk::WindowHandle::builder().child(&top).build();
         root.append(&handle);
@@ -166,7 +189,10 @@ impl SidebarView {
             .build();
         root.append(&body);
 
+        let clip = WidthClip::new(&root);
+        clip.set_width_request(SIDEBAR_WIDTH);
         SidebarView {
+            clip,
             root,
             body,
             nav_buttons,
@@ -177,21 +203,51 @@ impl SidebarView {
         }
     }
 
-    pub fn widget(&self) -> &gtk::Box {
-        &self.root
+    /// The widget to put in the window (the sidebar seen through its animated clip).
+    pub fn widget(&self) -> &WidthClip {
+        &self.clip
+    }
+
+    /// Fades the sidebar content in (after the folded/expanded layout is swapped).
+    pub fn fade_in(&self) {
+        let root = self.root.downgrade();
+        let target = adw::CallbackAnimationTarget::new(move |v| {
+            if let Some(r) = root.upgrade() {
+                r.set_opacity(v);
+            }
+        });
+        let anim = adw::TimedAnimation::new(&self.root, 0.0, 1.0, LAYOUT_FADE_MS, target);
+        anim.set_easing(adw::Easing::EaseOutCubic);
+        anim.play();
+    }
+
+    /// Reports right-clicks on `widget` as `SidebarAction::ContextMenu`.
+    fn on_right_click(&self, widget: &impl IsA<gtk::Widget>, target: MenuTarget) {
+        let gesture = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+        let on = self.on_action.clone();
+        let root = self.root.downgrade();
+        let source = widget.as_ref().downgrade();
+        gesture.connect_pressed(move |g, _, x, y| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            if let (Some(root), Some(source)) = (root.upgrade(), source.upgrade())
+                && let Some(p) = source.compute_point(&root, &gtk::graphene::Point::new(x as f32, y as f32))
+            {
+                on(SidebarAction::ContextMenu(target, p.x() as f64, p.y() as f64));
+            }
+        });
+        widget.add_controller(gesture);
     }
 
     /// Animates the sidebar width between expanded and folded; `on_done` runs at the end.
     pub fn animate_width(&self, from: i32, to: i32, on_done: impl Fn() + 'static) {
         self.animating.set(true);
-        self.root.set_overflow(gtk::Overflow::Hidden);
-        let root = self.root.downgrade();
+        let clip = self.clip.downgrade();
         let target = adw::CallbackAnimationTarget::new(move |v| {
-            if let Some(r) = root.upgrade() {
-                r.set_width_request(v.round() as i32);
+            if let Some(c) = clip.upgrade() {
+                c.set_width_request(v.round() as i32);
             }
         });
-        let anim = adw::TimedAnimation::new(&self.root, from as f64, to as f64, FOLD_ANIMATION_MS, target);
+        let anim = adw::TimedAnimation::new(&self.clip, from as f64, to as f64, FOLD_ANIMATION_MS, target);
         anim.set_easing(adw::Easing::EaseOutCubic);
         anim.connect_done(move |_| on_done());
         anim.play();
@@ -202,9 +258,10 @@ impl SidebarView {
     }
 
     pub fn render(&self, s: &Sidebar, folded: bool, nav: &NavState, icons: &Icons) {
+        let width = if folded { SIDEBAR_WIDTH_FOLDED } else { SIDEBAR_WIDTH };
+        self.root.set_width_request(width);
         if !self.animating.get() {
-            self.root
-                .set_width_request(if folded { SIDEBAR_WIDTH_FOLDED } else { SIDEBAR_WIDTH });
+            self.clip.set_width_request(width);
         }
         if folded {
             self.root.add_css_class("folded");
@@ -254,6 +311,7 @@ impl SidebarView {
     fn address_row(&self, folded: bool, nav: &NavState) -> gtk::Widget {
         if folded {
             let unfold = icon_button("cesar-sidebar", "Expandir coluna · Ctrl+S");
+            PanelIcon::for_button(&unfold);
             emit(&self.on_action, &unfold, || SidebarAction::ToggleFold);
             let search = icon_button("cesar-search", "Buscar · Ctrl+T");
             emit(&self.on_action, &search, || SidebarAction::OpenAddress);
@@ -262,8 +320,8 @@ impl SidebarView {
                 .spacing(6)
                 .halign(gtk::Align::Center)
                 .build();
-            col.append(&unfold);
-            col.append(&search);
+            col.append(&round_hover(&unfold));
+            col.append(&round_hover(&search));
             return col.upcast();
         }
         let bin = SquircleBin::new(10.0);
@@ -348,6 +406,7 @@ impl SidebarView {
                 .build();
             emit(&self.on_action, &unpin, move || SidebarAction::Unpin(id));
             overlay.add_overlay(&unpin);
+            self.on_right_click(&overlay, MenuTarget::Pin(id));
             grid.attach(&overlay, i as i32 % cols, i as i32 / cols, 1, 1);
         }
         // Keep the grid at `cols` columns even when the last row is not full.
@@ -414,6 +473,7 @@ impl SidebarView {
         emit(&self.on_action, &button, move || SidebarAction::ToggleFolder(id));
         let bin = hover_bin(ROW_RADIUS, None);
         bin.set_child(Some(&button));
+        self.on_right_click(&bin, MenuTarget::Folder(id));
         col.append(&bin);
         if f.open && !folded {
             let tabs = gtk::Box::builder()
@@ -536,6 +596,7 @@ impl SidebarView {
         }
         let bin = hover_bin(ROW_RADIUS, if is_active { Some(selected_bg()) } else { None });
         bin.set_child(Some(&row));
+        self.on_right_click(&bin, MenuTarget::Tab(id));
         bin.upcast()
     }
 }
