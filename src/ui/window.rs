@@ -1,0 +1,334 @@
+//! Main window: sidebar + page stack, shortcuts, toasts. Wires the model, the engine
+//! and the sidebar view together.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use adw::prelude::*;
+use webkit6::prelude::*;
+
+use super::address_dialog::ask_address;
+use super::metrics::*;
+use super::sidebar_view::{NavState, SidebarAction, SidebarView};
+use super::squircle_bin::SquircleBin;
+use crate::engine::Engine;
+use crate::model::{Sidebar, TabId};
+use crate::profile::profile_paths;
+use crate::url_input::{SearchEngine, normalize_input};
+use crate::webkit_factory::WebKitFactory;
+
+const DEFAULT_PROFILE: &str = "pessoal";
+const EMPTY_PAGE: &str = "empty";
+
+struct Inner {
+    window: adw::ApplicationWindow,
+    toasts: adw::ToastOverlay,
+    stack: gtk::Stack,
+    sidebar_view: SidebarView,
+    sidebar: RefCell<Sidebar>,
+    engine: RefCell<Engine<WebKitFactory>>,
+    folded: Cell<bool>,
+}
+
+type Shared = Rc<Inner>;
+
+pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+    load_css();
+
+    let paths = profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), DEFAULT_PROFILE)
+        .expect("default profile id is valid");
+
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Cesar")
+        .default_width(1280)
+        .default_height(800)
+        .css_classes(["cesar"])
+        .build();
+    let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+    stack.add_named(
+        &gtk::Label::builder().label("Ctrl+T para abrir uma aba").css_classes(["empty-page"]).build(),
+        Some(EMPTY_PAGE),
+    );
+    let frame = SquircleBin::new(CONTENT_RADIUS);
+    frame.set_child(Some(&stack));
+    frame.set_background(Some(gtk::gdk::RGBA::new(0.086, 0.086, 0.094, 1.0)));
+    frame.set_fallback_rounded(std::env::var("CESAR_ROUNDED_CLIP").is_ok_and(|v| v == "1"));
+    frame.set_margin_top(CONTENT_MARGIN);
+    frame.set_margin_bottom(CONTENT_MARGIN);
+    frame.set_margin_end(CONTENT_MARGIN);
+    frame.set_hexpand(true);
+
+    let inner: Shared = Rc::new_cyclic(|weak: &std::rc::Weak<Inner>| {
+        let weak = weak.clone();
+        let sidebar_view = SidebarView::new(move |action| {
+            if let Some(inner) = weak.upgrade() {
+                handle(&inner, action);
+            }
+        });
+        Inner {
+            window: window.clone(),
+            toasts: adw::ToastOverlay::new(),
+            stack: stack.clone(),
+            sidebar_view,
+            sidebar: RefCell::new(Sidebar::new()),
+            engine: RefCell::new(Engine::new(WebKitFactory::new(&paths))),
+            folded: Cell::new(false),
+        }
+    });
+
+    let layout = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).build();
+    layout.append(inner.sidebar_view.widget());
+    layout.append(&frame);
+    inner.toasts.set_child(Some(&layout));
+    window.set_content(Some(&inner.toasts));
+    install_shortcuts(&inner);
+    refresh(&inner);
+    window
+}
+
+fn load_css() {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(include_str!("style.css"));
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+}
+
+fn install_shortcuts(inner: &Shared) {
+    let controller = gtk::ShortcutController::new();
+    controller.set_scope(gtk::ShortcutScope::Global);
+    let bind = |accel: &str, action: fn() -> SidebarAction| {
+        let weak = Rc::downgrade(inner);
+        let shortcut = gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string(accel),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if let Some(inner) = weak.upgrade() {
+                    handle(&inner, action());
+                }
+                gtk::glib::Propagation::Stop
+            })),
+        );
+        controller.add_shortcut(shortcut);
+    };
+    bind("<Control>t", || SidebarAction::NewTab);
+    bind("<Control>l", || SidebarAction::OpenAddress);
+    bind("<Control>s", || SidebarAction::ToggleFold);
+    // Actions that need the active tab are resolved in `handle_active`.
+    for (accel, which) in [("<Control>w", ActiveOp::Close), ("<Control>d", ActiveOp::TogglePin), ("<Control><Shift>t", ActiveOp::Undo)] {
+        let weak = Rc::downgrade(inner);
+        controller.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string(accel),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if let Some(inner) = weak.upgrade() {
+                    handle_active(&inner, which);
+                }
+                gtk::glib::Propagation::Stop
+            })),
+        ));
+    }
+    inner.window.add_controller(controller);
+}
+
+#[derive(Clone, Copy)]
+enum ActiveOp {
+    Close,
+    TogglePin,
+    Undo,
+}
+
+fn handle_active(inner: &Shared, op: ActiveOp) {
+    if let ActiveOp::Undo = op {
+        undo(inner);
+        return;
+    }
+    let Some(id) = inner.sidebar.borrow().active() else { return };
+    match op {
+        ActiveOp::Close => handle(inner, SidebarAction::Close(id)),
+        ActiveOp::TogglePin => {
+            let pinned = inner.sidebar.borrow().pins().contains(&id);
+            handle(inner, if pinned { SidebarAction::Unpin(id) } else { SidebarAction::Pin(id) });
+        }
+        ActiveOp::Undo => {}
+    }
+}
+
+fn handle(inner: &Shared, action: SidebarAction) {
+    match action {
+        SidebarAction::Activate(id) => {
+            inner.sidebar.borrow_mut().activate(id);
+        }
+        SidebarAction::Close(id) => {
+            if inner.sidebar.borrow_mut().close(id) {
+                drop_view(inner, id);
+                toast(inner, "Aba fechada");
+            }
+        }
+        SidebarAction::Pin(id) => {
+            if inner.sidebar.borrow_mut().pin(id) {
+                toast(inner, "Aba fixada");
+            }
+        }
+        SidebarAction::Unpin(id) => {
+            if inner.sidebar.borrow_mut().unpin(id) {
+                toast(inner, "Desafixada — voltou para as abas");
+            }
+        }
+        SidebarAction::ToggleFolder(id) => {
+            inner.sidebar.borrow_mut().toggle_folder(id);
+        }
+        SidebarAction::ClearLoose => {
+            let removed: Vec<TabId> = inner.sidebar.borrow().loose().to_vec();
+            let n = inner.sidebar.borrow_mut().clear_loose();
+            for id in removed {
+                drop_view(inner, id);
+            }
+            if n > 0 {
+                toast(inner, &if n == 1 { "1 aba arquivada".to_string() } else { format!("{n} abas arquivadas") });
+            }
+        }
+        SidebarAction::NewTab => {
+            let weak = Rc::downgrade(inner);
+            ask_address(&inner.window, "", move |text| {
+                let Some(inner) = weak.upgrade() else { return };
+                if let Some(url) = normalize_input(&text, SearchEngine::DuckDuckGo) {
+                    inner.sidebar.borrow_mut().new_tab(&url);
+                    refresh(&inner);
+                }
+            });
+            return;
+        }
+        SidebarAction::OpenAddress => {
+            let current = active_url(inner).unwrap_or_default();
+            let weak = Rc::downgrade(inner);
+            ask_address(&inner.window, &current, move |text| {
+                let Some(inner) = weak.upgrade() else { return };
+                let Some(url) = normalize_input(&text, SearchEngine::DuckDuckGo) else { return };
+                let active = inner.sidebar.borrow().active();
+                match active {
+                    Some(id) => {
+                        inner.sidebar.borrow_mut().set_url(id, &url);
+                        if let Some(view) = active_view(&inner) {
+                            view.load_uri(&url);
+                        }
+                    }
+                    None => {
+                        inner.sidebar.borrow_mut().new_tab(&url);
+                    }
+                }
+                refresh(&inner);
+            });
+            return;
+        }
+        SidebarAction::Back => {
+            if let Some(v) = active_view(inner) {
+                v.go_back();
+            }
+        }
+        SidebarAction::Forward => {
+            if let Some(v) = active_view(inner) {
+                v.go_forward();
+            }
+        }
+        SidebarAction::ToggleFold => inner.folded.set(!inner.folded.get()),
+    }
+    refresh(inner);
+}
+
+fn undo(inner: &Shared) {
+    if inner.sidebar.borrow_mut().undo() {
+        refresh(inner);
+    }
+}
+
+fn toast(inner: &Shared, text: &str) {
+    let t = adw::Toast::builder().title(text).button_label("Desfazer").timeout(TOAST_SECONDS).build();
+    let weak = Rc::downgrade(inner);
+    t.connect_button_clicked(move |_| {
+        if let Some(inner) = weak.upgrade() {
+            undo(&inner);
+        }
+    });
+    inner.toasts.add_toast(t);
+}
+
+fn drop_view(inner: &Shared, id: TabId) {
+    if let Some(view) = inner.engine.borrow_mut().drop_view(id) {
+        inner.stack.remove(&view);
+    }
+}
+
+fn active_view(inner: &Shared) -> Option<webkit6::WebView> {
+    inner.stack.visible_child().and_then(|w| w.downcast::<webkit6::WebView>().ok())
+}
+
+fn active_url(inner: &Shared) -> Option<String> {
+    let s = inner.sidebar.borrow();
+    s.active().and_then(|id| s.tab(id).map(|t| t.url.clone()))
+}
+
+/// Shows the active tab's page (creating its WebView on first show) and redraws the sidebar.
+fn refresh(inner: &Shared) {
+    show_active(inner);
+    render_sidebar(inner);
+}
+
+fn show_active(inner: &Shared) {
+    let target = {
+        let s = inner.sidebar.borrow();
+        s.active().and_then(|id| s.tab(id).map(|t| (id, t.url.clone())))
+    };
+    let Some((id, url)) = target else {
+        inner.stack.set_visible_child_name(EMPTY_PAGE);
+        return;
+    };
+    let fresh = !inner.engine.borrow().has_view(id);
+    let view = inner.engine.borrow_mut().show(id, &url);
+    if fresh {
+        inner.stack.add_named(&view, Some(&format!("tab-{}", id.0)));
+        connect_view(inner, id, &view);
+    }
+    inner.stack.set_visible_child(&view);
+}
+
+fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
+    let weak = Rc::downgrade(inner);
+    view.connect_title_notify(move |v| {
+        if let Some(inner) = weak.upgrade() {
+            inner.sidebar.borrow_mut().set_title(id, &v.title().unwrap_or_default());
+            render_sidebar(&inner);
+        }
+    });
+    let weak = Rc::downgrade(inner);
+    view.connect_uri_notify(move |v| {
+        if let Some(inner) = weak.upgrade() {
+            if let Some(uri) = v.uri() {
+                inner.sidebar.borrow_mut().set_url(id, &uri);
+            }
+            render_sidebar(&inner);
+        }
+    });
+    let weak = Rc::downgrade(inner);
+    view.connect_load_changed(move |_, _| {
+        if let Some(inner) = weak.upgrade() {
+            render_sidebar(&inner);
+        }
+    });
+}
+
+fn render_sidebar(inner: &Shared) {
+    let nav = match active_view(inner) {
+        Some(v) => NavState {
+            host: v
+                .uri()
+                .and_then(|u| url::Url::parse(&u).ok())
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_default(),
+            can_back: v.can_go_back(),
+            can_forward: v.can_go_forward(),
+        },
+        None => NavState { host: String::new(), can_back: false, can_forward: false },
+    };
+    inner.sidebar_view.render(&inner.sidebar.borrow(), inner.folded.get(), &nav);
+}
