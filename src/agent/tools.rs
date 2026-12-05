@@ -16,6 +16,13 @@ pub enum NavTarget {
     Reload,
 }
 
+/// Animations `perf_animate` can step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimTarget {
+    /// Folding the sidebar (its width animates, the page area follows).
+    Fold,
+}
+
 /// A parsed tool call. `tab: None` = the agent window's active tab.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
@@ -70,6 +77,10 @@ pub enum Call {
     Network {
         tab: Option<u64>,
         clear: bool,
+    },
+    /// Steps an animation offscreen and times each frame.
+    PerfAnimate {
+        what: AnimTarget,
     },
     /// In-app performance counters (turns them on); does not open the agent window.
     PerfStats {
@@ -182,6 +193,11 @@ fn page_tools() -> Vec<ToolDef> {
             name: "perf_stats",
             description: "Cesar's own performance counters (sidebar redraws, session saves, frame times, startup) and its PID; reset:true clears them. frames:N renders the agent window's page frame offscreen N times (max 600) and times it; picture:true returns that frame as PNG.",
             schema: json!({"type": "object", "properties": {"reset": {"type": "boolean"}, "frames": {"type": "integer"}, "picture": {"type": "boolean"}}}),
+        },
+        ToolDef {
+            name: "perf_animate",
+            description: "Steps a Cesar UI animation offscreen in the agent window (what: \"fold\" = folding the sidebar) and times each frame: layout, snapshot and render. Frames over 16.7 ms would drop at 60 Hz.",
+            schema: json!({"type": "object", "properties": {"what": {"type": "string", "enum": ["fold"]}}, "required": ["what"]}),
         },
     ]
 }
@@ -302,6 +318,10 @@ pub fn parse_call(name: &str, args: &Value) -> Result<Call, String> {
             clear: flag(args, "clear"),
         },
         "perf_stats" => parse_perf_stats(args),
+        "perf_animate" => match args.get("what").and_then(Value::as_str) {
+            Some("fold") => Call::PerfAnimate { what: AnimTarget::Fold },
+            _ => return Err("`what` must be \"fold\"".into()),
+        },
         other => return Err(format!("unknown tool `{other}`")),
     })
 }
@@ -331,13 +351,24 @@ mod tests {
                 "run_js",
                 "console",
                 "network",
-                "perf_stats"
+                "perf_stats",
+                "perf_animate"
             ]
         );
         for t in catalog() {
             assert_eq!(t.schema["type"], "object", "{}", t.name);
             assert!(!t.description.is_empty());
         }
+    }
+
+    #[test]
+    fn parse_perf_animate() {
+        assert_eq!(
+            parse_call("perf_animate", &json!({"what": "fold"})),
+            Ok(Call::PerfAnimate { what: AnimTarget::Fold })
+        );
+        assert!(parse_call("perf_animate", &json!({"what": "spin"})).is_err());
+        assert!(parse_call("perf_animate", &json!({})).is_err());
     }
 
     #[test]

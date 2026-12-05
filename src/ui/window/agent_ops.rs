@@ -139,6 +139,10 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
         return;
     }
     match call {
+        Call::PerfAnimate { .. } => done.send(match frames::animate_fold(&inner) {
+            Ok(json) => text_reply(json.to_string()),
+            Err(e) => Reply::Err(e),
+        }),
         Call::PerfStats { reset, frames, picture } => done.send(perf_frames_reply(&inner, reset, frames, picture)),
         Call::TabsList | Call::TabOpen { .. } | Call::TabClose { .. } | Call::Navigate { .. } => {
             tab_dispatch(&inner, call, done);

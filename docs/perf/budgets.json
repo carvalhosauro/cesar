@@ -45,6 +45,9 @@
     },
     "frame.frame_p95_us": {
       "max": 2000
+    },
+    "animate.fold_frames_over_16ms": {
+      "max": 0
     }
   }
 }

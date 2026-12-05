@@ -33,6 +33,7 @@ O Cesar precisa ser leve, e isso se prova com números. Este documento reúne os
 | `mem1` | 1 aba leve | PSS total, da interface e do processo de página |
 | `render` | abre 50 abas | redesenhos da lateral (p95, máx), salvamentos |
 | `frame` | quadro da página da janela do agente renderizado fora da tela, 120 vezes | tempo por quadro (p50, p95) |
+| `animate` | dobrar a lateral com 20 abas, passo a passo fora da tela, 5 vezes | pior quadro, quadros acima de 16,7 ms |
 | `video` | vídeo 480p VP9 local, janela visível | CPU da árvore e da interface, quadros perdidos |
 | `twenty` | 20 sites reais | pico, 90 s, 5 min, processos de página, gravações no banco |
 
@@ -99,6 +100,7 @@ Toda fonte que acorda o app sem ação do usuário tem dono e motivo. Parado, o 
 
 | Decisão | Números | Commit |
 |---|---|---|
+| Animação de dobrar a lateral mantida (o `WidthClip` já evita refazer o layout da lateral) | `perf_animate fold` com 20 abas: pior quadro **6,4 ms**, 0 quadros acima de 16,7 ms em 5 execuções | Task 9 |
 | Favicons guardados com no máximo 64 px | perfil real: 27 ícones, 1,7 MB decodificados (um de 512 px = 1 MB); com o limite, ≤ 16 KB cada | Task 8 |
 | Lista de bloqueio compilada mantida inteira (EasyList + EasyPrivacy) | só **2 MB residentes** por processo de página (o arquivo de 47 MB é mapeado sob demanda); o processo de página leve é bibliotecas (libwebkitgtk 34 MB, LLVM do Mesa 13 MB, JSC 11 MB) + ~17 MB anônimos | — |
 | Lateral: `render_diff::plan` decide entre nada, atualizar linhas no lugar (título, favicon, marca do agente) ou reconstruir (mudança estrutural, troca da aba ativa, navegação) | 50 abas abertas: 153 reconstruções → 51 reconstruções + 102 atualizações; atualização p95 **201 µs**; reconstrução segue ~9,4 ms (criar e destruir widgets) | Task 6 |

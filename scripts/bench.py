@@ -5,7 +5,7 @@ usage:
   bench.py [SCENARIO ...] [--repeat N] [--label L] [--check] [--quick] [--no-build]
   bench.py compare A.json B.json
 
-Scenarios: startup idle0 idle1 mem1 render frame video twenty (default: all but twenty).
+Scenarios: startup idle0 idle1 mem1 render frame animate video twenty (default: all but twenty).
 --quick runs only local fixtures (startup idle1 mem1 render frame), about 2 minutes.
 CESAR_BENCH_TARGET=<dir> measures another build (A/B).
 Every run is saved in docs/perf/history/<date>-<commit>-<label>.json (schema 1).
@@ -122,6 +122,23 @@ def scenario_frame(quick):
         b.stop(p)
 
 
+def scenario_animate(quick):
+    """The sidebar fold stepped offscreen with 20 tabs: worst frame and frames over 16.7 ms."""
+    p, _ = b.start({"CESAR_AGENT_VISIBLE": "1"})
+    try:
+        for i in range(20):
+            b.call("tab_open", {"url": b.fixture("light.html", f"?a={i}")})
+        out = {}
+        for run in range(5):
+            r = json.loads(b.call("perf_animate", {"what": "fold"}))
+            out[f"run{run}"] = r
+        worst = max(r["worst_us"] for r in out.values())
+        over = sum(r["over_16ms"] for r in out.values())
+        return {"fold_worst_us": worst, "fold_frames_over_16ms": over}
+    finally:
+        b.stop(p)
+
+
 def scenario_video(quick):
     """Local 480p VP9 clip playing in a visible window (skipped when it cannot be shown)."""
     src = os.path.basename(b.ensure_video())
@@ -185,7 +202,7 @@ def scenario_twenty(quick):
 
 
 SCENARIOS = {name[len("scenario_"):]: fn for name, fn in globals().items() if name.startswith("scenario_")}
-DEFAULT = ["startup", "idle0", "idle1", "mem1", "render", "frame", "video"]
+DEFAULT = ["startup", "idle0", "idle1", "mem1", "render", "frame", "animate", "video"]
 QUICK = ["startup", "idle1", "mem1", "render", "frame"]
 
 
