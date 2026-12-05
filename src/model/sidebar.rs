@@ -176,6 +176,31 @@ impl Sidebar {
         Some(f)
     }
 
+    /// Moves a tab to `to` (pins, a folder or loose, index clamped). Returns false (and
+    /// records nothing) when the tab is unknown or ends up where it already was.
+    pub fn move_tab(&mut self, tab: TabId, to: Place) -> bool {
+        let Some(from) = self.place_of(tab) else { return false };
+        self.detach(tab);
+        self.insert_at(tab, to);
+        if self.place_of(tab) == Some(from) {
+            return false;
+        }
+        self.remember(UndoEntry::MoveBack(tab, from));
+        true
+    }
+
+    fn place_of(&self, id: TabId) -> Option<Place> {
+        if let Some(i) = self.pins.iter().position(|&t| t == id) {
+            return Some(Place::Pin(i));
+        }
+        for f in &self.folders {
+            if let Some(i) = f.tabs.iter().position(|&t| t == id) {
+                return Some(Place::Folder(f.id, i));
+            }
+        }
+        self.loose.iter().position(|&t| t == id).map(Place::Loose)
+    }
+
     /// Moves a tab (from a folder or the pins) to the top of the loose tabs.
     pub fn move_to_loose(&mut self, tab: TabId) -> bool {
         if !self.tabs.contains_key(&tab) {
@@ -726,6 +751,50 @@ mod tests {
         assert_eq!(s.loose(), &[b, a]);
         assert_eq!(s.active(), Some(a));
         assert_eq!(s.recent_order(), vec![a, b]);
+    }
+
+    #[test]
+    fn move_tab_reorders_loose() {
+        let mut s = Sidebar::new();
+        let a = s.new_tab("a");
+        let b = s.new_tab("b");
+        let c = s.new_tab("c"); // [c, b, a]
+        assert!(s.move_tab(a, Place::Loose(0)));
+        assert_eq!(s.loose(), &[a, c, b]);
+    }
+
+    #[test]
+    fn move_tab_into_folder_and_pins() {
+        let mut s = Sidebar::new();
+        let a = s.new_tab("a");
+        let b = s.new_tab("b");
+        let f = s.add_folder("F");
+        assert!(s.move_tab(a, Place::Folder(f, 0)));
+        assert_eq!(s.folders()[0].tabs, vec![a]);
+        assert!(s.move_tab(b, Place::Pin(0)));
+        assert_eq!(s.pins(), &[b]);
+        assert!(s.loose().is_empty());
+    }
+
+    #[test]
+    fn move_to_same_place_is_a_no_op() {
+        let mut s = Sidebar::new();
+        let a = s.new_tab("a");
+        let _b = s.new_tab("b"); // [b, a]
+        assert!(!s.move_tab(a, Place::Loose(1)));
+        assert_eq!(s.loose().len(), 2);
+        assert!(!s.move_tab(TabId(99), Place::Loose(0)));
+    }
+
+    #[test]
+    fn move_tab_is_undoable() {
+        let mut s = Sidebar::new();
+        let a = s.new_tab("a");
+        let _b = s.new_tab("b");
+        s.move_tab(a, Place::Pin(0));
+        assert!(s.undo());
+        assert!(s.pins().is_empty());
+        assert_eq!(s.loose()[1], a);
     }
 
     #[test]
