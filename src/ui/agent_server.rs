@@ -14,7 +14,7 @@ use crate::agent::protocol::{Reply, ReplyLine, Request, encode_line};
 use crate::agent::tools::parse_call;
 
 fn paths() -> AgentPaths {
-    agent_paths(&glib::user_runtime_dir())
+    agent_paths(&crate::agent::auth::runtime_dir())
 }
 
 /// Starts listening; the socket and token are removed when the app shuts down.
@@ -58,12 +58,18 @@ pub fn start(app: &adw::Application) {
     });
 }
 
+/// Writes asynchronously: a peer that stops reading must never freeze the browser.
 fn write_reply(connection: &gio::SocketConnection, id: u64, reply: Reply) {
-    let line = encode_line(&ReplyLine { id, reply });
-    let out = connection.output_stream();
-    if let Err(e) = out.write_all(line.as_bytes(), gio::Cancellable::NONE) {
-        glib::g_warning!("cesar", "agent reply not sent: {e}");
-    }
+    let line = encode_line(&ReplyLine { id, reply }).into_bytes();
+    let conn = connection.clone();
+    connection
+        .output_stream()
+        .write_all_async(line, glib::Priority::DEFAULT, gio::Cancellable::NONE, move |r| {
+            if let Err((_, e)) = r {
+                glib::g_warning!("cesar", "agent reply not sent: {e}");
+                let _ = conn.close(gio::Cancellable::NONE);
+            }
+        });
 }
 
 /// Reads requests line by line on one connection until it closes.
@@ -91,14 +97,13 @@ fn read_next(
         let request: Request = match serde_json::from_str(line.trim()) {
             Ok(r) => r,
             Err(e) => {
+                // The connection closes once the async reply is written and dropped.
                 write_reply(&connection, 0, Reply::Err(format!("bad request: {e}")));
-                let _ = connection.close(gio::Cancellable::NONE);
                 return;
             }
         };
         if !token_matches(&token, &request.token) {
             write_reply(&connection, request.id, Reply::Err("unauthorized".into()));
-            let _ = connection.close(gio::Cancellable::NONE);
             return;
         }
         let id = request.id;

@@ -39,7 +39,7 @@ def main():
         sys.exit("Feche o Cesar antes (o app é instância única).")
     subprocess.run(["cargo", "build", "-q", "--manifest-path", os.path.join(ROOT, "Cargo.toml")], check=True)
     tmp = tempfile.mkdtemp(prefix="cesar-smoke-")
-    env = dict(os.environ, XDG_DATA_HOME=f"{tmp}/data", XDG_CACHE_HOME=f"{tmp}/cache", CESAR_AGENT_CONFIRM_SECONDS="3")
+    env = dict(os.environ, XDG_DATA_HOME=f"{tmp}/data", XDG_CACHE_HOME=f"{tmp}/cache", CESAR_AGENT_CONFIRM_SECONDS="3", CESAR_AGENT_ALLOW_FILE="1")
     app = subprocess.Popen([os.path.join(ROOT, "target", "debug", "cesar")], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         sock = os.path.join(os.environ["XDG_RUNTIME_DIR"], "cesar", "agent.sock")
@@ -66,6 +66,15 @@ def main():
         check("submitting asks and is denied without an answer", r["isError"] and "negou" in t and time.time() - start >= 2.5, t)
         r, t = call("run_js", {"code": "location.href"})
         check("denied submit did not navigate", "form.html" in t, t)
+        r, t = call("click", {"ref": ref_of(outline2, "Enviar estranho")})
+        check("button with an invalid type still asks", r["isError"] and "negou" in t and "example.org" in t, t)
+        r, t = call("click", {"ref": ref_of(outline2, "Enviar por script")})
+        check("form.submit() by page script is blocked", r["isError"] and "bloqueado" in t, t)
+        r, t = call("run_js", {"code": "location.href"})
+        check("blocked submits did not navigate", "form.html" in t, t)
+        r, t = call("run_js", {"code": "document.querySelector('[data-cesar-ref]').cloneNode(true).outerHTML.length > 0 && (document.body.appendChild(document.querySelector('[data-cesar-ref]').cloneNode(true)), 1)"})
+        r, t = call("click", {"ref": 1})
+        check("a ref copied by the page is refused as ambiguous", r["isError"] and "ambíguo" in t, t)
         r, _ = call("screenshot")
         img = [c for c in r["content"] if c["type"] == "image"]
         check("screenshot is a PNG", bool(img) and base64.b64decode(img[0]["data"])[:8] == b"\x89PNG\r\n\x1a\n")
@@ -84,6 +93,8 @@ def main():
         check("bad arguments are a tool error", r["isError"], t)
         r, t = call("tab_close", {"tab": 9999})
         check("unknown tab is a tool error", r["isError"] and "não existe" in t, t)
+        r, t = call("tabs_list")
+        check("tabs_list marks the agent's tab", '"agent":true' in t.replace(" ", ""), t)
         r, t = call("tab_close", {"tab": tab})
         check("tab_close closes", not r["isError"], t)
     finally:

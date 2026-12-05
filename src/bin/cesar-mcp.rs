@@ -3,40 +3,47 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 use std::time::Duration;
 
-use cesar::agent::auth::{agent_paths, read_token};
-use cesar::agent::mcp::{Step, call_response, closed_app_result, handle_message, tool_result};
+use cesar::agent::auth::{agent_paths, check_private, read_token, runtime_dir};
+use cesar::agent::mcp::{
+    BRIDGE_TIMEOUT_SECS, Step, call_response, closed_app_result, handle_message, no_reply_result, tool_result,
+};
 use cesar::agent::protocol::{ReplyLine, Request, encode_line};
 use serde_json::Value;
 
-/// Longer than the app's 120 s confirmation wait.
-const CALL_TIMEOUT: Duration = Duration::from_secs(150);
-
-fn runtime_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-}
-
-/// Sends one call to Cesar; `None` when the app is not reachable.
-fn forward(id: u64, tool: &str, args: Value) -> Option<Value> {
+/// Sends one call to Cesar. "Not open" only when it cannot be reached at all; once the
+/// request is sent, a missing answer says the action may have run.
+fn forward(id: u64, tool: &str, args: Value) -> Value {
     let paths = agent_paths(&runtime_dir());
-    let token = read_token(&paths).ok()?;
-    let mut stream = UnixStream::connect(&paths.socket).ok()?;
-    stream.set_read_timeout(Some(CALL_TIMEOUT)).ok()?;
+    // A token or socket another user could have planted is never trusted.
+    if check_private(&paths).is_err() {
+        return closed_app_result();
+    }
+    let (Ok(token), Ok(mut stream)) = (read_token(&paths), UnixStream::connect(&paths.socket)) else {
+        return closed_app_result();
+    };
     let request = Request {
         id,
         token,
         tool: tool.to_string(),
         args,
     };
-    stream.write_all(encode_line(&request).as_bytes()).ok()?;
+    if stream
+        .set_read_timeout(Some(Duration::from_secs(BRIDGE_TIMEOUT_SECS)))
+        .is_err()
+        || stream.write_all(encode_line(&request).as_bytes()).is_err()
+    {
+        return closed_app_result();
+    }
     let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).ok()?;
-    let reply: ReplyLine = serde_json::from_str(line.trim_end()).ok()?;
-    Some(tool_result(&reply.reply))
+    match BufReader::new(stream).read_line(&mut line) {
+        Ok(n) if n > 0 => match serde_json::from_str::<ReplyLine>(line.trim_end()) {
+            Ok(reply) if reply.id == id => tool_result(&reply.reply),
+            _ => no_reply_result(BRIDGE_TIMEOUT_SECS),
+        },
+        _ => no_reply_result(BRIDGE_TIMEOUT_SECS),
+    }
 }
 
 fn main() {
@@ -53,8 +60,7 @@ fn main() {
             Step::Reply(v) => v,
             Step::Forward { id, call_name, args } => {
                 next_id += 1;
-                let result = forward(next_id, &call_name, args).unwrap_or_else(closed_app_result);
-                call_response(id, result)
+                call_response(id, forward(next_id, &call_name, args))
             }
         };
         if writeln!(stdout, "{out}").and_then(|_| stdout.flush()).is_err() {

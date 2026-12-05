@@ -6,6 +6,9 @@ use super::protocol::{Content, Reply};
 use super::tools::catalog;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+/// How long the bridge waits for Cesar's reply: longer than the 120 s confirmation
+/// plus a 30 s page load plus margins.
+pub const BRIDGE_TIMEOUT_SECS: u64 = 200;
 
 /// What the bridge does with one incoming line.
 #[derive(Debug)]
@@ -93,6 +96,13 @@ pub fn closed_app_result() -> Value {
     tool_result(&Reply::Err(
         "Cesar não está aberto. Abra o Cesar e tente de novo.".into(),
     ))
+}
+
+/// Cesar was reached but did not answer in time: the action may already have happened.
+pub fn no_reply_result(secs: u64) -> Value {
+    tool_result(&Reply::Err(format!(
+        "Cesar não respondeu em {secs} s; a ação pode ter sido executada. Confira com read_page ou tabs_list antes de repetir."
+    )))
 }
 
 /// The JSON-RPC response carrying a tool result.
@@ -192,6 +202,20 @@ mod tests {
         let e = tool_result(&Reply::Err("boom".into()));
         assert_eq!(e["isError"], true);
         assert_eq!(e["content"][0]["text"], "boom");
+    }
+
+    #[test]
+    fn no_reply_warns_the_action_may_have_run() {
+        let r = no_reply_result(200);
+        assert_eq!(r["isError"], true);
+        let t = r["content"][0]["text"].as_str().unwrap();
+        assert!(t.contains("200 s") && t.contains("pode ter sido executada") && !t.contains("não está aberto"));
+    }
+
+    #[test]
+    fn bridge_timeout_covers_the_longest_call() {
+        // confirmation wait + page load + cursor/settle margins
+        assert!(BRIDGE_TIMEOUT_SECS >= 120 + 30 + 10);
     }
 
     #[test]

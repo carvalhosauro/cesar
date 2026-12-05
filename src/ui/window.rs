@@ -93,6 +93,12 @@ struct Inner {
     agent_tabs: RefCell<std::collections::HashSet<TabId>>,
     /// The agent's own "current tab" (the user may be looking at another one).
     agent_current: Cell<Option<TabId>>,
+    /// Agent calls not answered yet (the script-submit guard applies only meanwhile).
+    agent_in_flight: Cell<u32>,
+    /// Until when the user's Permitir lets form navigations through.
+    agent_form_ok_until: Cell<Option<std::time::Instant>>,
+    /// A form submission by page script that the guard blocked (reported by `settle`).
+    agent_blocked_submit: RefCell<Option<String>>,
     /// The page frame (agent window: purple border on agent tabs).
     frame: SquircleBin,
     /// Invisible, full-size layer for pages the agent uses off-screen.
@@ -262,6 +268,7 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
         .child(&gtk::Box::builder().hexpand(true).vexpand(true).build())
         .opacity(0.0)
         .can_target(false)
+        .can_focus(false)
         .build();
     page_area.add_overlay(&backstage);
     page_area.add_overlay(&load_bar);
@@ -356,6 +363,9 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
             agent_calls: Cell::new(0),
             agent_tabs: RefCell::new(std::collections::HashSet::new()),
             agent_current: Cell::new(None),
+            agent_in_flight: Cell::new(0),
+            agent_form_ok_until: Cell::new(None),
+            agent_blocked_submit: RefCell::new(None),
             frame: frame.clone(),
             backstage: backstage.clone(),
             net_log: RefCell::new(std::collections::HashMap::new()),
@@ -691,6 +701,8 @@ fn handle(inner: &Shared, action: SidebarAction) {
             inner.sidebar.borrow_mut().activate(id);
         }
         SidebarAction::Close(id) => {
+            inner.net_log.borrow_mut().remove(&id);
+            inner.agent_tabs.borrow_mut().remove(&id);
             if inner.sidebar.borrow_mut().close(id) {
                 drop_view(inner, id);
                 toast(inner, "Aba fechada");
@@ -1602,6 +1614,8 @@ fn apply_accent(inner: &Shared) {
 /// Unloads the pages of idle tabs (see `SleepPolicy`); they reload when shown again.
 fn sleep_idle_tabs(inner: &Shared) {
     let active = inner.sidebar.borrow().active();
+    // The agent's working tab keeps its page (typed values, refs) between calls.
+    let agent_tab = inner.agent_current.get();
     let now = std::time::Instant::now();
     let awake: Vec<AwakeTab> = {
         let engine = inner.engine.borrow();
@@ -1616,7 +1630,10 @@ fn sleep_idle_tabs(inner: &Shared) {
             })
             .collect()
     };
-    for id in tabs_to_sleep(&SleepPolicy::default(), now, &awake, active) {
+    for id in tabs_to_sleep(&SleepPolicy::default(), now, &awake, active)
+        .into_iter()
+        .filter(|id| Some(*id) != agent_tab)
+    {
         drop_view(inner, id);
         inner.last_used.borrow_mut().remove(&id);
     }
@@ -1697,6 +1714,30 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
         let Some(action) = nav.navigation_action() else {
             return false;
         };
+        // Agent window, a call in flight: a form submitted by page script (not through
+        // the approved path) is blocked — the agent can't bypass the question.
+        if let Some(inner) = weak.upgrade()
+            && inner.kind == WindowKind::Agent
+            && inner.agent_in_flight.get() > 0
+            && matches!(
+                action.navigation_type(),
+                webkit6::NavigationType::FormSubmitted | webkit6::NavigationType::FormResubmitted
+            )
+            && !inner
+                .agent_form_ok_until
+                .get()
+                .is_some_and(|t| std::time::Instant::now() < t)
+        {
+            let host = action
+                .request()
+                .and_then(|r| r.uri())
+                .and_then(|u| url::Url::parse(&u).ok())
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_default();
+            inner.agent_blocked_submit.replace(Some(host));
+            decision.ignore();
+            return true;
+        }
         let ctrl = action.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
         let middle = action.mouse_button() == MIDDLE_BUTTON;
         if action.navigation_type() != webkit6::NavigationType::LinkClicked || !(ctrl || middle) {
@@ -1918,7 +1959,36 @@ thread_local! {
     static AGENT_WINDOW: RefCell<std::rc::Weak<Inner>> = RefCell::new(std::rc::Weak::new());
 }
 
-type Done = Box<dyn FnOnce(Reply)>;
+/// Exactly one reply per tool call: `send` consumes it, and dropping it unsent (the
+/// agent window closed mid-call, a page went away) still answers with an error, so the
+/// bridge never waits for nothing.
+struct Done(Option<Box<dyn FnOnce(Reply)>>);
+
+impl Done {
+    fn new(f: impl FnOnce(Reply) + 'static) -> Done {
+        Done(Some(Box::new(f)))
+    }
+
+    fn send(mut self, reply: Reply) {
+        if let Some(f) = self.0.take() {
+            f(reply);
+        }
+    }
+}
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f(Reply::Err("A janela do agente foi fechada antes de terminar".into()));
+        }
+    }
+}
+
+const STOPPED: &str = "O usuário parou o agente no Cesar";
+
+fn stopped(inner: &Shared) -> bool {
+    inner.agent_bar.as_ref().is_some_and(AgentBar::is_stopped)
+}
 
 fn text_reply(t: impl Into<String>) -> Reply {
     Reply::Ok(vec![Content::text(t)])
@@ -1932,7 +2002,7 @@ fn agent_window(app: &adw::Application) -> Shared {
     let window = build(app, WindowKind::Agent, None);
     // Never steal focus from what the user is doing: it waits in the taskbar.
     window.minimize();
-    window.present();
+    window.set_visible(true); // not present(): that would ask the compositor for focus
     AGENT_WINDOW
         .with(|w| w.borrow().upgrade())
         .expect("agent window registered itself")
@@ -1956,26 +2026,27 @@ fn agent_tab(inner: &Shared, tab: Option<u64>) -> Result<TabId, String> {
 }
 
 /// Runs one tool call from the agent socket; `done` gets exactly one reply.
-pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
+pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn FnOnce(Reply)>) {
     let inner = agent_window(app);
-    let done = working_until_done(&inner, done);
-    if inner.agent_bar.as_ref().is_some_and(AgentBar::is_stopped) {
-        done(Reply::Err("O usuário parou o agente no Cesar".into()));
+    let done = working_until_done(&inner, Done(Some(reply)));
+    if stopped(&inner) {
+        done.send(Reply::Err(STOPPED.into()));
         return;
     }
     match call {
         Call::TabsList => {
             let s = inner.sidebar.borrow();
             let active = s.active();
+            let current = inner.agent_current.get();
             let tabs: Vec<serde_json::Value> = s
                 .visual_order()
                 .into_iter()
                 .filter_map(|id| s.tab(id))
                 .map(|t| {
-                    serde_json::json!({"id": t.id.0, "title": t.display_title(), "url": t.url, "active": active == Some(t.id)})
+                    serde_json::json!({"id": t.id.0, "title": t.display_title(), "url": t.url, "active": active == Some(t.id), "agent": current == Some(t.id)})
                 })
                 .collect();
-            done(text_reply(serde_json::Value::Array(tabs).to_string()));
+            done.send(text_reply(serde_json::Value::Array(tabs).to_string()));
         }
         Call::TabOpen { url } => {
             let engine = inner.profile.borrow().engine;
@@ -1983,6 +2054,9 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
                 .as_deref()
                 .and_then(|u| crate::url_input::normalize_input(u, engine))
                 .unwrap_or_else(|| "about:blank".into());
+            if let Err(e) = agent_url_allowed(&target) {
+                return done.send(Reply::Err(e));
+            }
             // In the background: the user's visible tab stays as it is.
             let empty = inner.sidebar.borrow().active().is_none();
             let id = if empty {
@@ -1998,30 +2072,37 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
         Call::TabClose { tab } => match agent_tab(&inner, Some(tab)) {
             Ok(id) => {
                 handle(&inner, SidebarAction::Close(id));
-                done(text_reply(format!("Aba {tab} fechada")));
+                if inner.sidebar.borrow().tab(id).is_some() {
+                    done.send(Reply::Err(format!("A aba {tab} não pôde ser fechada")));
+                } else {
+                    done.send(text_reply(format!("Aba {tab} fechada")));
+                }
             }
-            Err(e) => done(Reply::Err(e)),
+            Err(e) => done.send(Reply::Err(e)),
         },
         Call::Navigate { tab, to } => {
             let view = match agent_tab(&inner, tab).map(|id| (id, agent_view(&inner, id))) {
                 Ok((id, Some(v))) => (id, v),
-                Ok((_, None)) => return done(Reply::Err("A aba não pôde ser carregada".into())),
-                Err(e) => return done(Reply::Err(e)),
+                Ok((_, None)) => return done.send(Reply::Err("A aba não pôde ser carregada".into())),
+                Err(e) => return done.send(Reply::Err(e)),
             };
             let (id, view) = view;
             match to {
                 NavTarget::Url(u) => {
                     let engine = inner.profile.borrow().engine;
                     let Some(url) = crate::url_input::normalize_input(&u, engine) else {
-                        return done(Reply::Err("URL vazia".into()));
+                        return done.send(Reply::Err("URL vazia".into()));
                     };
+                    if let Err(e) = agent_url_allowed(&url) {
+                        return done.send(Reply::Err(e));
+                    }
                     inner.sidebar.borrow_mut().set_url(id, &url);
                     view.load_uri(&url);
                 }
                 NavTarget::Back if view.can_go_back() => view.go_back(),
                 NavTarget::Forward if view.can_go_forward() => view.go_forward(),
                 NavTarget::Back | NavTarget::Forward => {
-                    return done(Reply::Err("Não há página para onde ir no histórico desta aba".into()));
+                    return done.send(Reply::Err("Não há página para onde ir no histórico desta aba".into()));
                 }
                 NavTarget::Reload => view.reload(),
             }
@@ -2029,12 +2110,12 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
         }
         Call::ReadPage { tab, interactive_only } => with_page(&inner, tab, done, move |_, view, done| {
             page_call(&view, &format!("__cesar.snapshot({interactive_only})"), move |r| {
-                done(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())))
+                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())))
             })
         }),
         Call::GetText { tab } => with_page(&inner, tab, done, |_, view, done| {
             page_call(&view, "__cesar.text()", move |r| {
-                done(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())))
+                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())))
             })
         }),
         Call::Screenshot { tab } => with_page(&inner, tab, done, |_, view, done| {
@@ -2048,7 +2129,7 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
                     inner,
                     view,
                     done,
-                    move |force| format!("__cesar.click({ref}, {force})", ref = r#ref),
+                    move |force: &str| format!("__cesar.click({ref}, {force})", ref = r#ref),
                 )
             })
         }),
@@ -2064,23 +2145,25 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
                     inner,
                     view,
                     done,
-                    move |force| format!("__cesar.type({ref}, {text}, {submit}, {force})", ref = r#ref),
+                    move |force: &str| format!("__cesar.type({ref}, {text}, {submit}, {force})", ref = r#ref),
                 )
             })
         }),
         Call::PressKey { tab, key } => with_page(&inner, tab, done, move |inner, view, done| {
             let key = serde_json::to_string(&key).expect("string");
-            act(inner, view, done, move |force| format!("__cesar.key({key}, {force})"))
+            act(inner, view, done, move |force: &str| {
+                format!("__cesar.key({key}, {force})")
+            })
         }),
         Call::Scroll { tab, r#ref, dy } => with_page(&inner, tab, done, move |_, view, done| {
             let r = r#ref.map_or("null".to_string(), |n| n.to_string());
             page_call(&view, &format!("__cesar.scroll({r}, {dy})"), move |r| {
-                done(r.map_or_else(Reply::Err, |v| text_reply(v.to_string())))
+                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.to_string())))
             })
         }),
         Call::RunJs { tab, code } => with_page(&inner, tab, done, move |_, view, done| {
             view.evaluate_javascript(&code, None, None, None::<&gtk::gio::Cancellable>, move |r| {
-                done(match r {
+                done.send(match r {
                     Ok(v) if v.is_undefined() => text_reply("undefined"),
                     Ok(v) => text_reply(v.to_json(0).map_or_else(|| v.to_str().to_string(), |j| j.to_string())),
                     Err(e) => Reply::Err(format!("erro de JavaScript: {}", e.message())),
@@ -2094,7 +2177,7 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
                 "JSON.stringify(window.__cesarConsole || [])"
             };
             view.evaluate_javascript(script, None, None, None::<&gtk::gio::Cancellable>, move |r| {
-                done(match r {
+                done.send(match r {
                     Ok(v) => text_reply(v.to_str().to_string()),
                     Err(e) => Reply::Err(e.message().to_string()),
                 })
@@ -2110,9 +2193,9 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
                 if clear {
                     log.remove(&id);
                 }
-                done(text_reply(serde_json::Value::Array(entries).to_string()));
+                done.send(text_reply(serde_json::Value::Array(entries).to_string()));
             }
-            Err(e) => done(Reply::Err(e)),
+            Err(e) => done.send(Reply::Err(e)),
         },
     }
 }
@@ -2175,11 +2258,14 @@ fn page_summary(id: TabId, view: &webkit6::WebView) -> String {
 /// Replies once the page of `id` finishes loading, after `AGENT_LOAD_TIMEOUT_S`
 /// (with a note), or with an error if the user presses Parar meanwhile.
 fn wait_load(inner: &Shared, id: TabId, done: Done) {
+    if stopped(inner) {
+        return done.send(Reply::Err(STOPPED.into()));
+    }
     let Some(view) = agent_view(inner, id) else {
-        return done(Reply::Err("A aba não pôde ser carregada".into()));
+        return done.send(Reply::Err("A aba não pôde ser carregada".into()));
     };
     if !view.is_loading() {
-        return done(text_reply(page_summary(id, &view)));
+        return done.send(text_reply(page_summary(id, &view)));
     }
     let slot: Rc<RefCell<Option<Done>>> = Rc::new(RefCell::new(Some(done)));
     let handler: Rc<RefCell<Option<gtk::glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
@@ -2190,7 +2276,7 @@ fn wait_load(inner: &Shared, id: TabId, done: Done) {
                 if let (Some(h), Some(v)) = (handler.take(), view.upgrade()) {
                     v.disconnect(h);
                 }
-                done(reply);
+                done.send(reply);
             }
         })
     };
@@ -2226,6 +2312,8 @@ const AGENT_PAGE_JS: &str = include_str!("agent_page.js");
 const AGENT_CONFIRM_SECONDS: u32 = 120;
 /// After a click or key, how long to wait for a navigation to start.
 const AGENT_SETTLE_MS: u64 = 400;
+/// After Permitir, form navigations from that tab pass the script-submit guard this long.
+const AGENT_FORM_APPROVAL_S: u64 = 15;
 
 fn confirm_seconds() -> u32 {
     // Tests shorten the wait; users always get the full two minutes.
@@ -2240,9 +2328,9 @@ fn with_page(inner: &Shared, tab: Option<u64>, done: Done, f: impl FnOnce(&Share
     match agent_tab(inner, tab) {
         Ok(id) => match agent_view(inner, id) {
             Some(view) => f(inner, view, done),
-            None => done(Reply::Err("A aba não pôde ser carregada".into())),
+            None => done.send(Reply::Err("A aba não pôde ser carregada".into())),
         },
-        Err(e) => done(Reply::Err(e)),
+        Err(e) => done.send(Reply::Err(e)),
     }
 }
 
@@ -2267,20 +2355,25 @@ fn page_call(view: &webkit6::WebView, expr: &str, cb: impl FnOnce(Result<serde_j
     );
 }
 
-/// Runs an action that may submit a form: asks the user first when the page says so.
-fn act(inner: &Shared, view: webkit6::WebView, done: Done, expr: impl Fn(bool) -> String + 'static) {
+/// Runs an action that may submit a form: asks the user first when the page says so,
+/// then repeats it with the approved host (the page re-checks it). Parar, a closed tab
+/// or a changed form end the call with an error instead of acting.
+fn act(inner: &Shared, view: webkit6::WebView, done: Done, expr: impl Fn(&str) -> String + 'static) {
     let weak = Rc::downgrade(inner);
-    let first = expr(false);
+    let first = expr("false");
     let v = view.clone();
     page_call(&view, &first, move |r| {
         let Some(inner) = weak.upgrade() else { return };
         let value = match r {
             Ok(v) => v,
-            Err(e) => return done(Reply::Err(e)),
+            Err(e) => return done.send(Reply::Err(e)),
         };
         let Some(kind) = value.get("needsConfirm").and_then(|k| k.as_str()) else {
             return settle(&inner, v, done);
         };
+        if stopped(&inner) {
+            return done.send(Reply::Err(STOPPED.into()));
+        }
         let host = value
             .get("host")
             .and_then(|h| h.as_str())
@@ -2292,20 +2385,36 @@ fn act(inner: &Shared, view: webkit6::WebView, done: Done, expr: impl Fn(bool) -
             format!("Claude quer enviar um formulário em {host}")
         };
         let Some(bar) = inner.agent_bar.clone() else {
-            return done(Reply::Err("sem faixa do agente".into()));
+            return done.send(Reply::Err("sem faixa do agente".into()));
         };
         let weak = Rc::downgrade(&inner);
         let denied = format!("O usuário negou: {question}");
         let qid = bar.ask(&question, move |yes| {
             let Some(inner) = weak.upgrade() else { return };
-            if !yes {
-                return done(Reply::Err(denied));
+            if stopped(&inner) {
+                return done.send(Reply::Err(STOPPED.into()));
             }
+            if !yes {
+                return done.send(Reply::Err(denied));
+            }
+            // The tab may have been closed or put to sleep while the user decided.
+            if !inner.engine.borrow().ids().into_iter().any(|id| owns(&inner, id, &v)) {
+                return done.send(Reply::Err(
+                    "A aba foi fechada antes da resposta; nada foi enviado".into(),
+                ));
+            }
+            inner.agent_form_ok_until.set(Some(
+                std::time::Instant::now() + std::time::Duration::from_secs(AGENT_FORM_APPROVAL_S),
+            ));
             let weak = Rc::downgrade(&inner);
             let v2 = v.clone();
-            page_call(&v, &expr(true), move |r| match (r, weak.upgrade()) {
+            let approved = serde_json::to_string(&host).expect("string");
+            page_call(&v, &expr(&approved), move |r| match (r, weak.upgrade()) {
+                (Ok(value), _) if value.get("needsConfirm").is_some() => done.send(Reply::Err(
+                    "O formulário mudou depois da sua permissão; nada foi enviado".into(),
+                )),
                 (Ok(_), Some(inner)) => settle(&inner, v2, done),
-                (Err(e), _) => done(Reply::Err(e)),
+                (Err(e), _) => done.send(Reply::Err(e)),
                 (Ok(_), None) => {}
             });
         });
@@ -2318,6 +2427,15 @@ fn settle(inner: &Shared, view: webkit6::WebView, done: Done) {
     let weak = Rc::downgrade(inner);
     gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(AGENT_SETTLE_MS), move || {
         let Some(inner) = weak.upgrade() else { return };
+        if stopped(&inner) {
+            return done.send(Reply::Err(STOPPED.into()));
+        }
+        if let Some(host) = inner.agent_blocked_submit.take() {
+            return done.send(Reply::Err(format!(
+                "A página tentou enviar um formulário para {host} por script; o envio foi bloqueado. \
+                 Use o botão de enviar (click) ou type com submit:true para pedir permissão."
+            )));
+        }
         let id = inner
             .engine
             .borrow()
@@ -2326,8 +2444,8 @@ fn settle(inner: &Shared, view: webkit6::WebView, done: Done) {
             .find(|id| owns(&inner, *id, &view));
         match id {
             Some(id) if view.is_loading() => wait_load(&inner, id, done),
-            Some(id) => done(text_reply(format!("ok · {}", page_summary(id, &view)))),
-            None => done(text_reply("ok")),
+            Some(id) => done.send(text_reply(format!("ok · {}", page_summary(id, &view)))),
+            None => done.send(text_reply("ok")),
         }
     });
 }
@@ -2424,12 +2542,14 @@ fn point_then(
     page_call(&view, &format!("__cesar.point({r})"), move |res| {
         let wait = match res {
             Ok(value) => value.get("waitMs").and_then(|w| w.as_u64()).unwrap_or(0),
-            Err(e) => return done(Reply::Err(e)),
+            Err(e) => return done.send(Reply::Err(e)),
         };
         gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(wait + 40), move || {
-            if let Some(inner) = weak.upgrade() {
-                then(&inner, v, done);
+            let Some(inner) = weak.upgrade() else { return };
+            if stopped(&inner) {
+                return done.send(Reply::Err(STOPPED.into()));
             }
+            then(&inner, v, done);
         });
     });
 }
@@ -2443,7 +2563,7 @@ fn screenshot(view: webkit6::WebView, done: Done) {
         None::<&gtk::gio::Cancellable>,
         move |r| {
             page_call(&v, "__cesar.cursorVisible(true)", |_| {});
-            done(match r {
+            done.send(match r {
                 Ok(texture) => Reply::Ok(vec![Content::Image {
                     png_base64: crate::agent::base64::encode(&texture.save_to_png_bytes()),
                 }]),
@@ -2461,9 +2581,13 @@ const AGENT_WORKING_LINGER_MS: u64 = 6000;
 fn working_until_done(inner: &Shared, done: Done) -> Done {
     let call = inner.agent_calls.get() + 1;
     inner.agent_calls.set(call);
+    inner.agent_in_flight.set(inner.agent_in_flight.get() + 1);
     let weak = Rc::downgrade(inner);
-    Box::new(move |reply| {
-        done(reply);
+    Done::new(move |reply| {
+        if let Some(inner) = weak.upgrade() {
+            inner.agent_in_flight.set(inner.agent_in_flight.get().saturating_sub(1));
+        }
+        done.send(reply);
         gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(AGENT_WORKING_LINGER_MS), move || {
             if let Some(inner) = weak.upgrade()
                 && inner.agent_calls.get() == call
@@ -2474,6 +2598,15 @@ fn working_until_done(inner: &Shared, done: Done) -> Done {
             }
         });
     })
+}
+
+/// Agent tools refuse local files (`file:`): an MCP host without file access must not
+/// gain it through the browser. Tests opt in with `CESAR_AGENT_ALLOW_FILE=1`.
+fn agent_url_allowed(url: &str) -> Result<(), String> {
+    if url.starts_with("file:") && std::env::var("CESAR_AGENT_ALLOW_FILE").as_deref() != Ok("1") {
+        return Err("O agente não abre arquivos locais (file:)".into());
+    }
+    Ok(())
 }
 
 const AGENT_NOTIFICATION_ID: &str = "agent-question";

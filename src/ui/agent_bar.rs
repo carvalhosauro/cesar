@@ -143,6 +143,7 @@ impl AgentBar {
         }
         if let Some(cb) = self.state.pending.take() {
             cb(false);
+            self.question_changed();
         }
         // Drained: each waiting call registered itself once.
         let waiting = self.state.on_stop.take();
@@ -162,9 +163,13 @@ impl AgentBar {
     /// Asks the user; `cb(true)` on Permitir, `cb(false)` on Negar, Parar or a newer
     /// question. The caller handles the timeout with `cancel_question`.
     pub fn ask(&self, text: &str, cb: impl FnOnce(bool) + 'static) -> u64 {
-        if let Some(old) = self.state.pending.replace(Some(Box::new(cb))) {
-            old(false);
+        // Stopped: nothing is asked. A question already open keeps the strip — the new
+        // one is denied rather than swapping the text under the user's cursor.
+        if self.state.stopped.get() || self.state.pending.borrow().is_some() {
+            cb(false);
+            return 0;
         }
+        self.state.pending.replace(Some(Box::new(cb)));
         let id = self.state.question.get() + 1;
         self.state.question.set(id);
         self.label.set_label(text);

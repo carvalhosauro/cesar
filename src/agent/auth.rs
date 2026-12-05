@@ -20,6 +20,34 @@ pub fn agent_paths(runtime_dir: &Path) -> AgentPaths {
     }
 }
 
+/// `$XDG_RUNTIME_DIR`, else the same fallback GLib uses on the app side
+/// (`$XDG_CACHE_HOME`, else `~/.cache`) — never a shared folder like /tmp.
+pub fn runtime_dir_from(runtime: Option<PathBuf>, cache: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    runtime
+        .filter(|p| p.is_absolute())
+        .or_else(|| cache.filter(|p| p.is_absolute()))
+        .unwrap_or_else(|| home.unwrap_or_else(|| PathBuf::from("/")).join(".cache"))
+}
+
+pub fn runtime_dir() -> PathBuf {
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    runtime_dir_from(var("XDG_RUNTIME_DIR"), var("XDG_CACHE_HOME"), var("HOME"))
+}
+
+/// The folder and token must belong to this user and be private (0700 / 0600):
+/// otherwise another local user could have planted them.
+pub fn check_private(p: &AgentPaths) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let me = std::fs::metadata("/proc/self").map_err(|e| e.to_string())?.uid();
+    for (path, mode) in [(&p.dir, 0o700), (&p.token, 0o600)] {
+        let m = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if m.uid() != me || m.mode() & 0o777 != mode {
+            return Err(format!("{} não é privado deste usuário", path.display()));
+        }
+    }
+    Ok(())
+}
+
 /// 32 random bytes as 64 hex digits.
 pub fn new_token() -> String {
     let mut bytes = [0u8; 32];
@@ -78,6 +106,36 @@ mod tests {
         assert_eq!(mode(&p.dir), 0o700);
         assert_eq!(mode(&p.token), 0o600);
         assert_eq!(read_token(&p).unwrap(), t);
+    }
+
+    #[test]
+    fn private_check_refuses_shared_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = agent_paths(dir.path());
+        assert!(check_private(&p).is_err(), "missing files");
+        write_token(&p, &new_token()).unwrap();
+        assert!(check_private(&p).is_ok());
+        std::fs::set_permissions(&p.token, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(check_private(&p).is_err(), "token readable by others");
+        std::fs::set_permissions(&p.token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&p.dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(check_private(&p).is_err(), "folder open to others");
+    }
+
+    #[test]
+    fn runtime_dir_falls_back_like_glib() {
+        assert_eq!(
+            runtime_dir_from(Some("/run/user/1000".into()), Some("/c".into()), Some("/h".into())),
+            std::path::PathBuf::from("/run/user/1000")
+        );
+        assert_eq!(
+            runtime_dir_from(None, Some("/c".into()), Some("/h".into())),
+            std::path::PathBuf::from("/c")
+        );
+        assert_eq!(
+            runtime_dir_from(None, None, Some("/h".into())),
+            std::path::PathBuf::from("/h/.cache")
+        );
     }
 
     #[test]

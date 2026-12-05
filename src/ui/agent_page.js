@@ -8,22 +8,33 @@
     // Refs live on the elements as `data-cesar-ref` (state in this world does not
     // survive between evaluations); the counter lives on <html>.
     const ATTR = "data-cesar-ref";
+    // Every element carrying a ref, open shadow roots included.
+    const tagged = (root = document, out = []) => {
+      for (const el of root.querySelectorAll(`[${ATTR}]`)) out.push(el);
+      for (const el of root.querySelectorAll("*")) if (el.shadowRoot) tagged(el.shadowRoot, out);
+      return out;
+    };
+    let nextRef = 0;
     const refOf = (el) => {
+      if (!nextRef) {
+        // Never trust a counter the page could set: continue after the highest ref.
+        nextRef = tagged().reduce((m, e) => Math.max(m, parseInt(e.getAttribute(ATTR), 10) || 0), 0) + 1;
+      }
       let r = el.getAttribute(ATTR);
       if (!r) {
-        const root = document.documentElement;
-        r = String((parseInt(root.getAttribute("data-cesar-next") || "0", 10) || 0) + 1);
-        root.setAttribute("data-cesar-next", r);
+        r = String(nextRef++);
         el.setAttribute(ATTR, r);
       }
       return r;
     };
+    // The page shares this DOM: a ref that became ambiguous (copied) or hidden is
+    // refused instead of acting on an element the agent never saw.
     const get = (r) => {
-      const el = document.querySelector(`[${ATTR}="${Number(r)}"]`);
-      if (!el) {
-        throw new Error(`ref ${r} não existe mais nesta página; chame read_page de novo`);
-      }
-      return el;
+      const all = tagged().filter((e) => e.getAttribute(ATTR) === String(Number(r)));
+      if (all.length === 0) throw new Error(`ref ${r} não existe mais nesta página; chame read_page de novo`);
+      if (all.length > 1) throw new Error(`ref ${r} está ambíguo nesta página; chame read_page de novo`);
+      if (!visible(all[0]) && all[0].tagName !== "OPTION") throw new Error(`ref ${r} está oculto; chame read_page de novo`);
+      return all[0];
     };
 
     // Virtual cursor: shows the user where the agent is about to act. Lives in a
@@ -32,7 +43,8 @@
     const MOVE_MS = 380;
     const cursorHost = () => {
       let host = document.getElementById(CURSOR_ID);
-      if (host) return host;
+      if (host && host.shadowRoot) return host;
+      if (host) host.removeAttribute("id"); // a page element with our id
       host = document.createElement("div");
       host.id = CURSOR_ID;
       host.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;";
@@ -80,11 +92,14 @@
       ring.classList.add("on");
     };
 
-    const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
-    const short = (s) => {
-      s = clean(s);
-      return s.length > MAX_NAME ? s.slice(0, MAX_NAME - 1) + "…" : s;
+    // Well-formed UTF-16: a lone surrogate would make the JSON reply unreadable.
+    const wellFormed = (s) => s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+    const cut = (s, n) => {
+      const chars = Array.from(wellFormed(s));
+      return chars.length > n ? chars.slice(0, n - 1).join("") + "…" : chars.join("");
     };
+    const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+    const short = (s) => cut(clean(s), MAX_NAME);
     const visible = (el) => {
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) return false;
@@ -189,28 +204,41 @@
       return lines.join("\n");
     };
 
-    const submittingForm = (el) => {
-      const form = el.form || el.closest("form");
-      if (!form) return null;
-      const tag = el.tagName;
-      const type = (el.getAttribute("type") || "").toLowerCase();
-      if (tag === "BUTTON" && (type === "" || type === "submit")) return form;
-      if (tag === "INPUT" && (type === "submit" || type === "image")) return form;
-      return null;
+    // The submit button a click on `el` would activate: the element itself, a button
+    // it sits inside, or the control of a label. `type` via the IDL property, which
+    // turns invalid values into "submit" like the browser does.
+    const submitter = (el) => {
+      let t = el.closest("button, input, label") || el;
+      if (t.tagName === "LABEL") t = t.control || t;
+      const isSubmit = (t.tagName === "BUTTON" && t.type === "submit") ||
+        (t.tagName === "INPUT" && (t.type === "submit" || t.type === "image"));
+      return isSubmit && t.form ? t : null;
     };
-    const confirmFor = (form) => {
-      const pay = form.querySelector('[autocomplete^="cc-"], [autocomplete*=" cc-"]');
+    const FORM = HTMLFormElement.prototype;
+    const confirmFor = (form, by) => {
+      const pay = FORM.querySelector.call(form, '[autocomplete^="cc-"], [autocomplete*=" cc-"]');
       let host = location.host;
-      try { host = new URL(form.action || location.href).host; } catch (_) {}
+      // A submitter's formaction overrides the form's action.
+      const target = (by && by.hasAttribute("formaction") ? by.formAction : null) || FORM.getAttribute.call(form, "action");
+      try { host = new URL(target || location.href, location.href).host; } catch (_) {}
       return { needsConfirm: pay ? "payment" : "form", host };
     };
-    const submit = (form) => (form.requestSubmit ? form.requestSubmit() : form.submit());
+    // `approved` is the host the user allowed (or false): anything else asks again.
+    const gate = (form, by, approved) => {
+      const c = confirmFor(form, by);
+      return approved === c.host ? null : c;
+    };
+    // Prototype methods: a field named "requestSubmit" would shadow form.requestSubmit.
+    const submit = (form) => (FORM.requestSubmit ? FORM.requestSubmit.call(form) : FORM.submit.call(form));
 
     const click = (r, force) => {
       const el = get(r);
       el.scrollIntoView({ block: "center", inline: "center" });
-      const form = submittingForm(el);
-      if (form && !force) return confirmFor(form);
+      const by = submitter(el);
+      if (by) {
+        const ask = gate(by.form, by, force);
+        if (ask) return ask;
+      }
       pulse();
       const rect = el.getBoundingClientRect();
       const opts = { bubbles: true, cancelable: true, composed: true, clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2, button: 0 };
@@ -244,7 +272,8 @@
       if (!doSubmit) return { ok: true };
       const form = el.form || el.closest("form");
       if (form) {
-        if (!force) return confirmFor(form);
+        const ask = gate(form, null, force);
+        if (ask) return ask;
         submit(form);
         return { ok: true };
       }
@@ -255,7 +284,10 @@
     const key = (name, force) => {
       const el = document.activeElement || document.body;
       const form = el.form || (el.closest && el.closest("form"));
-      if (name === "Enter" && form && el.tagName !== "TEXTAREA" && !force) return confirmFor(form);
+      if (name === "Enter" && form && el.tagName !== "TEXTAREA") {
+        const ask = gate(form, null, force);
+        if (ask) return ask;
+      }
       const keyName = name === "Space" ? " " : name;
       const opts = { key: keyName, code: name, keyCode: KEYS[name] || 0, which: KEYS[name] || 0, bubbles: true, cancelable: true, composed: true };
       const goOn = el.dispatchEvent(new KeyboardEvent("keydown", opts));
@@ -279,7 +311,7 @@
       return { ok: true, scrollY: Math.round(window.scrollY), height: document.documentElement.scrollHeight };
     };
 
-    const text = () => (document.body ? document.body.innerText : "").slice(0, MAX_TEXT);
+    const text = () => cut(document.body ? document.body.innerText : "", MAX_TEXT);
 
     return { snapshot, text, click, type: typeText, key, scroll, point, cursorVisible };
   })();

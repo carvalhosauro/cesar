@@ -66,10 +66,20 @@ notificação do sistema ("Ver no Cesar"). Sem resposta em 120 s, conta como neg
 | `console {clear?, tab?}` | últimas 200 mensagens de console e erros |
 | `network {clear?, tab?}` | últimas 300 requisições (método, status, tipo) |
 
-Sem `tab`, vale a aba em que o agente trabalhou por último.
+Sem `tab`, vale a aba em que o agente trabalhou por último (`"agent": true` em
+`tabs_list`). O agente não abre arquivos locais (`file:`).
 
-Limite conhecido: cliques e digitação são eventos disparados por JS, não input real
-do WebKit (`isTrusted` é falso). Alguns sites podem ignorá-los.
+Limites conhecidos:
+- Cliques e digitação são eventos disparados por JS, não input real do WebKit
+  (`isTrusted` é falso). Alguns sites podem ignorá-los.
+- Os `[ref]` ficam como atributos `data-cesar-ref` na página, porque o estado do
+  script isolado não persiste entre chamadas. Se a página copiar ou esconder um
+  ref, o agente recebe erro e precisa chamar `read_page` de novo.
+- O pedido de permissão cobre botões de envio (inclusive `type` inválido, label e
+  `formaction`) e envios de formulário por script durante uma chamada, que são
+  bloqueados. Um POST via `fetch`/XHR feito pela página não é coberto.
+- Se a ponte não recebe resposta em 200 s, ela avisa que a ação pode ter sido
+  executada; não diz que o Cesar está fechado.
 
 ## Testes
 

@@ -9,6 +9,11 @@
   <label><input type="checkbox" name="aceito"> Aceito</label>
   <button>Enviar</button>
 </form>
+<form action="https://example.org/outro" id="f2">
+  <input name="q" placeholder="Busca">
+  <button type="send">Enviar estranho</button>
+  <button type="button" onclick="document.getElementById('f2').submit()">Enviar por script</button>
+</form>
 <button id="contar" onclick="this.textContent = 'Clicado ' + (++window.n || (window.n = 1))">Contar</button>
 <h2 id="sobre">Sobre</h2>
 <p>Texto de exemplo para get_text.</p>
