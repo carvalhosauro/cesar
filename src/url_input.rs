@@ -113,6 +113,16 @@ mod tests {
     }
 
     #[test]
+    fn site_key_edge_cases() {
+        // An IP address is its own site, not split into labels.
+        assert_eq!(site_key("http://192.168.0.10/"), Some("192.168.0.10".into()));
+        // A second-level label only counts under a two-letter country TLD.
+        assert_eq!(site_key("https://shop.co.com/"), Some("co.com".into()));
+        // The second-level label is the one right before the TLD, at any depth.
+        assert_eq!(site_key("https://a.b.shop.co.uk/"), Some("shop.co.uk".into()));
+    }
+
+    #[test]
     fn search_urls_per_engine() {
         assert_eq!(SearchEngine::Kagi.search_url("a&b"), "https://kagi.com/search?q=a%26b");
     }

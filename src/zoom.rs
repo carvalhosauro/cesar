@@ -40,6 +40,12 @@ mod tests {
     }
 
     #[test]
+    fn zero_direction_keeps_the_level() {
+        assert_eq!(step(1.0, 0), 1.0);
+        assert_eq!(step(1.05, 0), 1.05);
+    }
+
+    #[test]
     fn clamps_at_ends() {
         assert_eq!(step(3.0, 1), 3.0);
         assert_eq!(step(0.5, -1), 0.5);
