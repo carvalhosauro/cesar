@@ -2,6 +2,7 @@ pub mod history_panel;
 pub mod metrics;
 pub mod palette;
 pub mod panel_icon;
+pub mod profile_form;
 pub mod profile_menu;
 pub mod sidebar_view;
 pub mod squircle;

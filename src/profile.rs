@@ -37,6 +37,14 @@ pub fn profile_paths(data_home: &Path, cache_home: &Path, id: &str) -> Result<Pr
     })
 }
 
+/// Deletes a profile's data directory (database + website data) and its cache.
+pub fn remove_profile_dirs(paths: &ProfilePaths) {
+    if let Some(root) = paths.db.parent() {
+        let _ = std::fs::remove_dir_all(root);
+    }
+    let _ = std::fs::remove_dir_all(&paths.cache);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,5 +59,23 @@ mod tests {
             profile_paths(Path::new("/d"), Path::new("/c"), "../x").unwrap_err(),
             ProfileError::InvalidId
         );
+    }
+
+    #[test]
+    fn remove_dirs_deletes_only_that_profile() {
+        let (data, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let gone = profile_paths(data.path(), cache.path(), "trabalho").unwrap();
+        let kept = profile_paths(data.path(), cache.path(), "pessoal").unwrap();
+        for p in [&gone, &kept] {
+            std::fs::create_dir_all(&p.data).unwrap();
+            std::fs::create_dir_all(&p.cache).unwrap();
+            std::fs::write(&p.db, "x").unwrap();
+        }
+        remove_profile_dirs(&gone);
+        assert!(!gone.db.parent().unwrap().exists());
+        assert!(!gone.cache.exists());
+        assert!(kept.db.exists() && kept.data.exists() && kept.cache.exists());
+        // Already gone: no panic.
+        remove_profile_dirs(&gone);
     }
 }

@@ -10,12 +10,13 @@ use webkit6::prelude::*;
 use super::history_panel::HistoryPanel;
 use super::metrics::*;
 use super::palette::{Palette, PaletteItem, PaletteMode, PalettePick};
+use super::profile_form::{FormResult, ProfileForm};
 use super::profile_menu::{ProfileMenu, ProfilePick};
 use super::sidebar_view::{Icons, MenuTarget, NavState, SidebarAction, SidebarView};
 use super::squircle_bin::SquircleBin;
 use crate::engine::Engine;
 use crate::model::{FolderId, Sidebar, TabId};
-use crate::profile::profile_paths;
+use crate::profile::{profile_paths, remove_profile_dirs};
 use crate::profiles::{BlockLevel, DEFAULT_ID, Profile, Profiles};
 use crate::sleep::{AwakeTab, SleepPolicy, tabs_to_sleep};
 use crate::store::Store;
@@ -110,6 +111,8 @@ struct Inner {
     history_panel: HistoryPanel,
     /// Profile switcher above the sidebar footer.
     profile_menu: ProfileMenu,
+    /// "Novo perfil" / "Editar perfil" dialog.
+    profile_form: ProfileForm,
     /// The open right-click menu, parented to the sidebar.
     menu: RefCell<Option<gtk::PopoverMenu>>,
     /// When each loaded tab was last shown (for putting idle tabs to sleep).
@@ -220,6 +223,12 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
                 });
             }
         });
+        let pf = pm.clone();
+        let profile_form = ProfileForm::new(move |result| {
+            if let Some(i) = pf.upgrade() {
+                form_done(&i, result);
+            }
+        });
         let profile_menu = ProfileMenu::new(&sidebar_view.profile_anchor(), move |pick| {
             if let Some(i) = pm.upgrade() {
                 profile_pick(&i, pick);
@@ -227,6 +236,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         });
         Inner {
             profile_menu,
+            profile_form,
             window: window.clone(),
             toasts: adw::ToastOverlay::new(),
             stack: stack.clone(),
@@ -261,6 +271,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     page_area_ref.add_overlay(inner.history_panel.widget());
     let root = gtk::Overlay::builder().child(&layout).build();
     root.add_overlay(inner.palette.widget());
+    root.add_overlay(inner.profile_form.widget());
     inner.toasts.set_child(Some(&root));
     window.set_content(Some(&inner.toasts));
     install_shortcuts(&inner);
@@ -1219,7 +1230,6 @@ fn switch_profile(inner: &Shared, id: &str) {
     refresh(inner);
 }
 
-/// Paints the profile colour on the sidebar accents and the load bar.
 fn profile_pick(inner: &Shared, pick: ProfilePick) {
     match pick {
         ProfilePick::Switch(id) => {
@@ -1227,12 +1237,94 @@ fn profile_pick(inner: &Shared, pick: ProfilePick) {
                 switch_profile(inner, &id);
             }
         }
-        // Profile form (Task 5) and incognito window (Task 6).
-        ProfilePick::Create(_) | ProfilePick::Edit(_) | ProfilePick::Incognito => {
-            toast_plain(inner, "Em breve");
+        ProfilePick::Create(name) => {
+            inner
+                .profile_form
+                .open_create(&name, &inner.sidebar_view.profile_anchor());
+        }
+        ProfilePick::Edit(id) => {
+            let (profile, can_delete) = {
+                let profiles = inner.profiles.borrow();
+                (profiles.get(&id).cloned(), profiles.list.len() > 1)
+            };
+            if let Some(p) = profile {
+                inner
+                    .profile_form
+                    .open_edit(&p, can_delete, &inner.sidebar_view.profile_anchor());
+            }
+        }
+        // Incognito window (Task 6).
+        ProfilePick::Incognito => toast_plain(inner, "Em breve"),
+    }
+}
+
+fn form_done(inner: &Shared, result: FormResult) {
+    match result {
+        FormResult::Create(v) => {
+            let id = {
+                let mut profiles = inner.profiles.borrow_mut();
+                let id = profiles.create(&v.name, &v.color, v.engine, v.block);
+                let _ = profiles.save(&profiles_file());
+                id
+            };
+            if let Some(id) = id {
+                switch_profile(inner, &id);
+                toast_plain(inner, &format!("Perfil “{}” criado", v.name));
+            }
+        }
+        FormResult::Save(id, v) => {
+            let updated = {
+                let mut profiles = inner.profiles.borrow_mut();
+                let ok = profiles.update(&id, &v.name, &v.color, v.engine, v.block);
+                let _ = profiles.save(&profiles_file());
+                ok.then(|| profiles.get(&id).cloned()).flatten()
+            };
+            if let Some(p) = updated.filter(|p| p.id == inner.profile.borrow().id) {
+                let blocking = p.block != BlockLevel::Off;
+                inner.profile.replace(p);
+                inner.engine.borrow().factory().set_blocking(blocking);
+                let filter = inner.filter.borrow().clone();
+                if let Some(f) = filter {
+                    apply_filter(inner, f);
+                }
+                apply_accent(inner);
+                refresh(inner);
+            }
+            toast_plain(inner, "Perfil salvo");
+        }
+        FormResult::Delete(id) => {
+            // Leave the profile first: its pages and network session must be gone
+            // before its folders are deleted.
+            if inner.profile.borrow().id == id {
+                let other = inner
+                    .profiles
+                    .borrow()
+                    .list
+                    .iter()
+                    .find(|p| p.id != id)
+                    .map(|p| p.id.clone());
+                match other {
+                    Some(o) => switch_profile(inner, &o),
+                    None => return,
+                }
+            }
+            let deleted = {
+                let mut profiles = inner.profiles.borrow_mut();
+                let ok = profiles.delete(&id).is_some();
+                let _ = profiles.save(&profiles_file());
+                ok
+            };
+            if deleted {
+                if let Ok(paths) = profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), &id) {
+                    remove_profile_dirs(&paths);
+                }
+                toast_plain(inner, "Perfil apagado");
+            }
         }
     }
 }
+
+/// Paints the profile colour on the sidebar accents and the load bar.
 
 fn apply_accent(inner: &Shared) {
     inner.sidebar_view.set_profile_name(&inner.profile.borrow().name);

@@ -296,3 +296,22 @@ popover.bare-popover > contents {
 .profile-check {
   color: #f5f5f7;
 }
+
+.form-caption {
+  font-size: 12px;
+  font-weight: 600;
+  color: #a1a1aa;
+  margin-bottom: -8px;
+}
+
+.avatar-letter {
+  font-size: 24px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+button.swatch {
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+}
