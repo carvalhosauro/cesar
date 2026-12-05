@@ -1,0 +1,1070 @@
+//! Main window: sidebar + page stack, shortcuts, toasts. Wires the model, the engine
+//! and the sidebar view together.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use adw::prelude::*;
+use webkit6::prelude::*;
+
+use super::address_dialog::ask_address;
+use super::metrics::*;
+use super::sidebar_view::{Icons, MenuTarget, NavState, SidebarAction, SidebarView};
+use super::squircle_bin::SquircleBin;
+use crate::engine::Engine;
+use crate::model::{FolderId, Sidebar, TabId};
+use crate::profile::profile_paths;
+use crate::sleep::{AwakeTab, SleepPolicy, tabs_to_sleep};
+use crate::store::Store;
+use crate::url_input::{SearchEngine, normalize_input, site_key};
+use crate::webkit_factory::WebKitFactory;
+
+const DEFAULT_PROFILE: &str = "pessoal";
+const EMPTY_PAGE: &str = "empty";
+const MIDDLE_BUTTON: u32 = 2;
+/// Icon name of the app (menu, panel launcher; hicolor `app.cesar.Cesar.png`).
+pub const APP_ICON: &str = "app.cesar.Cesar";
+/// Icon the window itself reports (Alt+Tab switcher); hicolor `app.cesar.Cesar.Window.png`.
+pub const WINDOW_ICON: &str = "app.cesar.Cesar.Window";
+/// Logo shown on the empty page, embedded so it never depends on install paths.
+const LOGO_PNG: &[u8] = include_bytes!("../../resources/logo/cesar-logo-160.png");
+const EMPTY_LOGO_SIZE: i32 = 120;
+
+/// Shown when no tab is open: the logo and how to open a tab.
+fn empty_page() -> gtk::Widget {
+    let page = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .build();
+    if let Ok(texture) = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from_static(LOGO_PNG)) {
+        let logo = gtk::Picture::for_paintable(&texture);
+        logo.set_size_request(EMPTY_LOGO_SIZE, EMPTY_LOGO_SIZE);
+        logo.set_can_shrink(true);
+        logo.add_css_class("empty-logo");
+        page.append(&logo);
+    }
+    page.append(
+        &gtk::Label::builder()
+            .label("Ctrl+T para abrir uma aba")
+            .css_classes(["empty-page"])
+            .build(),
+    );
+    page.upcast()
+}
+
+struct Inner {
+    window: adw::ApplicationWindow,
+    toasts: adw::ToastOverlay,
+    stack: gtk::Stack,
+    load_bar: gtk::ProgressBar,
+    sidebar_view: SidebarView,
+    sidebar: RefCell<Sidebar>,
+    engine: RefCell<Engine<WebKitFactory>>,
+    folded: Cell<bool>,
+    store: RefCell<Option<Store>>,
+    save_source: RefCell<Option<gtk::glib::SourceId>>,
+    /// The toast on screen; replaced (dismissed) when a newer undoable action happens.
+    current_toast: RefCell<Option<adw::Toast>>,
+    /// A sidebar redraw is already queued for the next idle.
+    render_pending: Cell<bool>,
+    /// Favicons by tab, and tabs whose favicon was already asked from the database.
+    icons: RefCell<Icons>,
+    icons_requested: RefCell<std::collections::HashSet<TabId>>,
+    /// Site each known favicon belongs to: kept while the tab stays on that site.
+    icon_sites: RefCell<std::collections::HashMap<TabId, Option<String>>>,
+    /// Ctrl+Tab in progress: the recent-order snapshot and the position reached.
+    tab_cycle: RefCell<Option<(Vec<TabId>, usize)>>,
+    /// The open right-click menu, parented to the sidebar.
+    menu: RefCell<Option<gtk::PopoverMenu>>,
+    /// When each loaded tab was last shown (for putting idle tabs to sleep).
+    last_used: RefCell<std::collections::HashMap<TabId, std::time::Instant>>,
+}
+
+type Shared = Rc<Inner>;
+
+pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+    load_css();
+
+    let paths = profile_paths(
+        &gtk::glib::user_data_dir(),
+        &gtk::glib::user_cache_dir(),
+        DEFAULT_PROFILE,
+    )
+    .expect("default profile id is valid");
+    let (store, restored) = match Store::open_and_load(&paths.db) {
+        Ok((st, sidebar)) => (Some(st), sidebar),
+        Err(e) => {
+            gtk::glib::g_warning!("cesar", "cannot open session store: {e:?}");
+            (None, Sidebar::new())
+        }
+    };
+
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Cesar")
+        .icon_name(WINDOW_ICON)
+        .default_width(1280)
+        .default_height(800)
+        .build();
+    // Add, don't replace: the default window classes carry libadwaita's rounded
+    // corners and content clipping.
+    window.add_css_class("cesar");
+    let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+    stack.add_named(&empty_page(), Some(EMPTY_PAGE));
+    // Thin load bar over the top of the page, shown only while the active page loads.
+    let load_bar = gtk::ProgressBar::builder()
+        .css_classes(["load-bar"])
+        .valign(gtk::Align::Start)
+        .visible(false)
+        .can_target(false)
+        .build();
+    let page_area = gtk::Overlay::builder().child(&stack).build();
+    page_area.add_overlay(&load_bar);
+    let frame = SquircleBin::new(CONTENT_RADIUS);
+    frame.set_child(Some(&page_area));
+    frame.set_background(Some(gtk::gdk::RGBA::new(0.086, 0.086, 0.094, 1.0)));
+    frame.set_fallback_rounded(std::env::var("CESAR_ROUNDED_CLIP").is_ok_and(|v| v == "1"));
+    frame.set_margin_top(CONTENT_MARGIN);
+    frame.set_margin_bottom(CONTENT_MARGIN);
+    frame.set_margin_end(CONTENT_MARGIN);
+    frame.set_hexpand(true);
+
+    let inner: Shared = Rc::new_cyclic(|weak: &std::rc::Weak<Inner>| {
+        let weak = weak.clone();
+        let sidebar_view = SidebarView::new(move |action| {
+            if let Some(inner) = weak.upgrade() {
+                // Run after the click finishes: re-rendering destroys the clicked button.
+                let weak = Rc::downgrade(&inner);
+                gtk::glib::idle_add_local_once(move || {
+                    if let Some(inner) = weak.upgrade() {
+                        handle(&inner, action);
+                    }
+                });
+            }
+        });
+        Inner {
+            window: window.clone(),
+            toasts: adw::ToastOverlay::new(),
+            stack: stack.clone(),
+            load_bar: load_bar.clone(),
+            sidebar_view,
+            sidebar: RefCell::new(restored),
+            engine: RefCell::new(Engine::new(WebKitFactory::new(&paths))),
+            folded: Cell::new(false),
+            store: RefCell::new(store),
+            save_source: RefCell::new(None),
+            current_toast: RefCell::new(None),
+            render_pending: Cell::new(false),
+            icons: RefCell::new(Icons::new()),
+            icons_requested: RefCell::new(std::collections::HashSet::new()),
+            icon_sites: RefCell::new(std::collections::HashMap::new()),
+            tab_cycle: RefCell::new(None),
+            menu: RefCell::new(None),
+            last_used: RefCell::new(std::collections::HashMap::new()),
+        }
+    });
+
+    let layout = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).build();
+    layout.append(inner.sidebar_view.widget());
+    layout.append(&frame);
+    inner.toasts.set_child(Some(&layout));
+    window.set_content(Some(&inner.toasts));
+    install_shortcuts(&inner);
+    install_menu_actions(&inner);
+    let weak = Rc::downgrade(&inner);
+    let data_home = gtk::glib::user_data_dir().join("cesar");
+    let cache_home = gtk::glib::user_cache_dir().join("cesar");
+    crate::adblock::blocker::start(&data_home.join("filters"), &cache_home.join("filters"), move |filter| {
+        if let Some(inner) = weak.upgrade() {
+            apply_filter(&inner, filter);
+        }
+    });
+    let weak = Rc::downgrade(&inner);
+    gtk::glib::timeout_add_seconds_local(SLEEP_CHECK_SECONDS, move || match weak.upgrade() {
+        Some(inner) => {
+            sleep_idle_tabs(&inner);
+            gtk::glib::ControlFlow::Continue
+        }
+        None => gtk::glib::ControlFlow::Break,
+    });
+    // The window owns this closure, and the closure owns the only strong reference to
+    // `inner`: the app state lives exactly as long as the window. Every other callback
+    // holds a weak reference.
+    let keep_alive = inner.clone();
+    window.connect_close_request(move |_| {
+        save_now(&keep_alive);
+        gtk::glib::Propagation::Proceed
+    });
+    refresh(&inner);
+    window
+}
+
+fn load_css() {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(include_str!("style.css"));
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        // Dev: icons from the source tree. Packaging (Flatpak) installs them under hicolor.
+        gtk::IconTheme::for_display(&display).add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/resources/icons"));
+    }
+}
+
+fn install_shortcuts(inner: &Shared) {
+    let controller = gtk::ShortcutController::new();
+    controller.set_scope(gtk::ShortcutScope::Global);
+    let bind = |accel: &str, action: fn() -> SidebarAction| {
+        let weak = Rc::downgrade(inner);
+        let shortcut = gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string(accel),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if let Some(inner) = weak.upgrade() {
+                    handle(&inner, action());
+                }
+                gtk::glib::Propagation::Stop
+            })),
+        );
+        controller.add_shortcut(shortcut);
+    };
+    bind("<Control>t", || SidebarAction::NewTab);
+    bind("<Control>l", || SidebarAction::OpenAddress);
+    bind("<Control>s", || SidebarAction::ToggleFold);
+    // Actions that need the active tab are resolved in `handle_active`.
+    for (accel, which) in [
+        ("<Control>w", ActiveOp::Close),
+        ("<Control>d", ActiveOp::TogglePin),
+        ("<Control><Shift>t", ActiveOp::Undo),
+    ] {
+        let weak = Rc::downgrade(inner);
+        controller.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string(accel),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if let Some(inner) = weak.upgrade() {
+                    handle_active(&inner, which);
+                }
+                gtk::glib::Propagation::Stop
+            })),
+        ));
+    }
+    inner.window.add_controller(controller);
+
+    // Ctrl+Tab is caught in the capture phase, before GTK's focus navigation or the page
+    // can consume it. Releasing Ctrl ends the cycle; the tab reached stays active.
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(inner);
+    keys.connect_key_pressed(move |_, key, _, state| {
+        use gtk::gdk::{Key, ModifierType};
+        let Some(inner) = weak.upgrade() else {
+            return gtk::glib::Propagation::Proceed;
+        };
+        let ctrl = state.contains(ModifierType::CONTROL_MASK);
+        let alt = state.contains(ModifierType::ALT_MASK);
+        let shift = state.contains(ModifierType::SHIFT_MASK);
+        match key {
+            Key::Tab if ctrl => cycle_recent(&inner, 1),
+            Key::ISO_Left_Tab if ctrl => cycle_recent(&inner, -1),
+            Key::Left if alt => handle(&inner, SidebarAction::Back),
+            Key::Right if alt => handle(&inner, SidebarAction::Forward),
+            Key::r | Key::R if ctrl && !shift => reload_active(&inner),
+            Key::F5 => reload_active(&inner),
+            Key::c | Key::C if ctrl && shift => copy_active_url(&inner),
+            _ => return gtk::glib::Propagation::Proceed,
+        }
+        gtk::glib::Propagation::Stop
+    });
+    let weak = Rc::downgrade(inner);
+    keys.connect_key_released(move |_, key, _, _| {
+        if matches!(key, gtk::gdk::Key::Control_L | gtk::gdk::Key::Control_R)
+            && let Some(inner) = weak.upgrade()
+        {
+            inner.tab_cycle.replace(None);
+        }
+    });
+    inner.window.add_controller(keys);
+}
+
+#[derive(Clone, Copy)]
+enum ActiveOp {
+    Close,
+    TogglePin,
+    Undo,
+}
+
+fn handle_active(inner: &Shared, op: ActiveOp) {
+    if let ActiveOp::Undo = op {
+        undo(inner);
+        return;
+    }
+    let Some(id) = inner.sidebar.borrow().active() else {
+        return;
+    };
+    match op {
+        ActiveOp::Close => handle(inner, SidebarAction::Close(id)),
+        ActiveOp::TogglePin => {
+            let pinned = inner.sidebar.borrow().pins().contains(&id);
+            handle(
+                inner,
+                if pinned {
+                    SidebarAction::Unpin(id)
+                } else {
+                    SidebarAction::Pin(id)
+                },
+            );
+        }
+        ActiveOp::Undo => {}
+    }
+}
+
+fn handle(inner: &Shared, action: SidebarAction) {
+    match action {
+        SidebarAction::Activate(id) => {
+            inner.sidebar.borrow_mut().activate(id);
+        }
+        SidebarAction::Close(id) => {
+            if inner.sidebar.borrow_mut().close(id) {
+                drop_view(inner, id);
+                toast(inner, "Aba fechada");
+            }
+        }
+        SidebarAction::Pin(id) => {
+            if inner.sidebar.borrow_mut().pin(id) {
+                toast(inner, "Aba fixada");
+            }
+        }
+        SidebarAction::Unpin(id) => {
+            if inner.sidebar.borrow_mut().unpin(id) {
+                toast(inner, "Desafixada — voltou para as abas");
+            }
+        }
+        SidebarAction::ToggleFolder(id) => {
+            inner.sidebar.borrow_mut().toggle_folder(id);
+            let open = inner.sidebar.borrow().folders().iter().any(|f| f.id == id && f.open);
+            // Animate in place instead of rebuilding the sidebar (which would jump).
+            if inner.sidebar_view.animate_folder(id, open) {
+                schedule_save(inner);
+                return;
+            }
+        }
+        SidebarAction::ShowFolder(id) => {
+            inner
+                .sidebar_view
+                .show_folder_tabs(id, &inner.sidebar.borrow(), &inner.icons.borrow());
+            return;
+        }
+        SidebarAction::ClearLoose => {
+            let removed: Vec<TabId> = inner.sidebar.borrow().loose().to_vec();
+            let n = inner.sidebar.borrow_mut().clear_loose();
+            for id in removed {
+                drop_view(inner, id);
+            }
+            if n > 0 {
+                toast(
+                    inner,
+                    &if n == 1 {
+                        "1 aba arquivada".to_string()
+                    } else {
+                        format!("{n} abas arquivadas")
+                    },
+                );
+            }
+        }
+        SidebarAction::NewTab => {
+            let weak = Rc::downgrade(inner);
+            ask_address(&inner.window, "", move |text| {
+                let Some(inner) = weak.upgrade() else { return };
+                if let Some(url) = normalize_input(&text, SearchEngine::DuckDuckGo) {
+                    inner.sidebar.borrow_mut().new_tab(&url);
+                    refresh(&inner);
+                }
+            });
+            return;
+        }
+        SidebarAction::OpenAddress => {
+            let current = active_url(inner).unwrap_or_default();
+            let weak = Rc::downgrade(inner);
+            ask_address(&inner.window, &current, move |text| {
+                let Some(inner) = weak.upgrade() else { return };
+                let Some(url) = normalize_input(&text, SearchEngine::DuckDuckGo) else {
+                    return;
+                };
+                let active = inner.sidebar.borrow().active();
+                match active {
+                    Some(id) => {
+                        inner.sidebar.borrow_mut().set_url(id, &url);
+                        if let Some(view) = active_view(&inner) {
+                            view.load_uri(&url);
+                        }
+                    }
+                    None => {
+                        inner.sidebar.borrow_mut().new_tab(&url);
+                    }
+                }
+                refresh(&inner);
+            });
+            return;
+        }
+        SidebarAction::Back => {
+            if let Some(v) = active_view(inner) {
+                v.go_back();
+            }
+        }
+        SidebarAction::Forward => {
+            if let Some(v) = active_view(inner) {
+                v.go_forward();
+            }
+        }
+        SidebarAction::ContextMenu(target, x, y) => {
+            show_menu(inner, target, x, y);
+            return;
+        }
+        SidebarAction::ToggleFold => {
+            toggle_fold(inner);
+            return;
+        }
+    }
+    refresh(inner);
+}
+
+fn menu_item(label: &str, action: &str, target: gtk::glib::Variant, accel: Option<&str>) -> gtk::gio::MenuItem {
+    let item = gtk::gio::MenuItem::new(Some(label), None);
+    item.set_action_and_target_value(Some(action), Some(&target));
+    if let Some(a) = accel {
+        item.set_attribute_value("accel", Some(&a.to_variant()));
+    }
+    item
+}
+
+/// Right-click menu for a tab, pin or folder.
+fn show_menu(inner: &Shared, target: MenuTarget, x: f64, y: f64) {
+    use gtk::glib::variant::ToVariant;
+    let menu = gtk::gio::Menu::new();
+    let s = inner.sidebar.borrow();
+    match target {
+        MenuTarget::Tab(id) | MenuTarget::Pin(id) => {
+            let v = id.0.to_variant();
+            let pinned = s.pins().contains(&id);
+            let in_folder = s.folders().iter().any(|f| f.tabs.contains(&id));
+            let top = gtk::gio::Menu::new();
+            if pinned {
+                top.append_item(&menu_item("Desafixar", "cesar.unpin", v.clone(), Some("<Control>d")));
+            } else {
+                top.append_item(&menu_item("Fixar", "cesar.pin", v.clone(), Some("<Control>d")));
+                top.append_item(&menu_item(
+                    "Nova pasta com esta aba",
+                    "cesar.new-folder",
+                    v.clone(),
+                    None,
+                ));
+                let folders: Vec<_> = s.folders().iter().filter(|f| !f.tabs.contains(&id)).collect();
+                if !folders.is_empty() {
+                    let sub = gtk::gio::Menu::new();
+                    for f in folders {
+                        sub.append_item(&menu_item(
+                            &f.name,
+                            "cesar.move-to-folder",
+                            (id.0, f.id.0).to_variant(),
+                            None,
+                        ));
+                    }
+                    sub.append_item(&menu_item("Nova pasta…", "cesar.new-folder", v.clone(), None));
+                    top.append_submenu(Some("Mover para pasta"), &sub);
+                }
+                if in_folder {
+                    top.append_item(&menu_item(
+                        "Tirar da pasta",
+                        "cesar.remove-from-folder",
+                        v.clone(),
+                        None,
+                    ));
+                }
+            }
+            menu.append_section(None, &top);
+            let mid = gtk::gio::Menu::new();
+            mid.append_item(&menu_item(
+                "Copiar endereço",
+                "cesar.copy-url",
+                v.clone(),
+                Some("<Control><Shift>c"),
+            ));
+            mid.append_item(&menu_item("Recarregar", "cesar.reload", v.clone(), Some("<Control>r")));
+            menu.append_section(None, &mid);
+            let end = gtk::gio::Menu::new();
+            end.append_item(&menu_item("Fechar", "cesar.close", v.clone(), Some("<Control>w")));
+            if s.loose().contains(&id) && s.loose().len() > 1 {
+                end.append_item(&menu_item("Fechar as outras abas", "cesar.close-others", v, None));
+            }
+            menu.append_section(None, &end);
+        }
+        MenuTarget::Folder(fid) => {
+            let v = fid.0.to_variant();
+            let open = s.folders().iter().any(|f| f.id == fid && f.open);
+            menu.append_item(&menu_item("Renomear…", "cesar.rename-folder", v.clone(), None));
+            menu.append_item(&menu_item(
+                if open { "Fechar pasta" } else { "Abrir pasta" },
+                "cesar.toggle-folder",
+                v.clone(),
+                None,
+            ));
+            menu.append_item(&menu_item(
+                "Apagar pasta (as abas voltam para a lista)",
+                "cesar.delete-folder",
+                v,
+                None,
+            ));
+        }
+    }
+    drop(s);
+    if let Some(old) = inner.menu.take() {
+        old.unparent();
+    }
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    popover.set_parent(inner.sidebar_view.widget());
+    popover.set_has_arrow(false);
+    popover.set_halign(gtk::Align::Start);
+    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.popup();
+    inner.menu.replace(Some(popover));
+}
+
+/// Actions behind the right-click menus (`cesar.*`, tab/folder id as parameter).
+fn install_menu_actions(inner: &Shared) {
+    let group = gtk::gio::SimpleActionGroup::new();
+    let tab_action = |name: &str, run: fn(&Shared, TabId)| {
+        let action = gtk::gio::SimpleAction::new(name, Some(gtk::glib::VariantTy::UINT64));
+        let weak = Rc::downgrade(inner);
+        action.connect_activate(move |_, param| {
+            if let (Some(inner), Some(id)) = (weak.upgrade(), param.and_then(|p| p.get::<u64>())) {
+                run(&inner, TabId(id));
+            }
+        });
+        group.add_action(&action);
+    };
+    tab_action("pin", |i, id| handle(i, SidebarAction::Pin(id)));
+    tab_action("unpin", |i, id| handle(i, SidebarAction::Unpin(id)));
+    tab_action("close", |i, id| handle(i, SidebarAction::Close(id)));
+    tab_action("close-others", |i, id| {
+        let before: Vec<TabId> = i.sidebar.borrow().loose().to_vec();
+        let n = i.sidebar.borrow_mut().close_others(id);
+        for t in before.into_iter().filter(|t| *t != id) {
+            drop_view(i, t);
+        }
+        if n > 0 {
+            toast(
+                i,
+                &if n == 1 {
+                    "1 aba arquivada".to_string()
+                } else {
+                    format!("{n} abas arquivadas")
+                },
+            );
+        }
+        refresh(i);
+    });
+    tab_action("copy-url", |i, id| {
+        let url = i.sidebar.borrow().tab(id).map(|t| t.url.clone());
+        if let Some(url) = url {
+            i.window.clipboard().set_text(&url);
+            toast_plain(i, "Endereço copiado");
+        }
+    });
+    tab_action("reload", |i, id| {
+        if let Some(view) = i.engine.borrow().view(id) {
+            view.reload();
+        }
+    });
+    tab_action("new-folder", |i, id| {
+        let folder = i.sidebar.borrow_mut().create_folder_with(id, "Nova pasta");
+        refresh(i);
+        // Quick-create: name it right away in a field growing from the new folder.
+        if let Some(f) = folder {
+            ask_folder_name(i, f, "Nova pasta");
+        }
+    });
+    tab_action("remove-from-folder", |i, id| {
+        if i.sidebar.borrow_mut().move_to_loose(id) {
+            toast_plain(i, "Tirada da pasta");
+        }
+        refresh(i);
+    });
+    let folder_action = |name: &str, run: fn(&Shared, FolderId)| {
+        let action = gtk::gio::SimpleAction::new(name, Some(gtk::glib::VariantTy::UINT64));
+        let weak = Rc::downgrade(inner);
+        action.connect_activate(move |_, param| {
+            if let (Some(inner), Some(id)) = (weak.upgrade(), param.and_then(|p| p.get::<u64>())) {
+                run(&inner, FolderId(id));
+            }
+        });
+        group.add_action(&action);
+    };
+    folder_action("toggle-folder", |i, id| handle(i, SidebarAction::ToggleFolder(id)));
+    folder_action("rename-folder", |i, id| {
+        let current = i
+            .sidebar
+            .borrow()
+            .folders()
+            .iter()
+            .find(|f| f.id == id)
+            .map(|f| f.name.clone());
+        if let Some(name) = current {
+            ask_folder_name(i, id, &name);
+        }
+    });
+    folder_action("delete-folder", |i, id| {
+        if i.sidebar.borrow_mut().delete_folder(id) {
+            toast(i, "Pasta apagada — as abas voltaram para a lista");
+        }
+        refresh(i);
+    });
+    let move_action =
+        gtk::gio::SimpleAction::new("move-to-folder", Some(&gtk::glib::VariantType::new("(tt)").unwrap()));
+    let weak = Rc::downgrade(inner);
+    move_action.connect_activate(move |_, param| {
+        if let (Some(inner), Some((tab, folder))) = (weak.upgrade(), param.and_then(|p| p.get::<(u64, u64)>())) {
+            if inner.sidebar.borrow_mut().move_to_folder(TabId(tab), FolderId(folder)) {
+                let name = inner
+                    .sidebar
+                    .borrow()
+                    .folders()
+                    .iter()
+                    .find(|f| f.id == FolderId(folder))
+                    .map(|f| f.name.clone());
+                toast_plain(&inner, &format!("Movida para “{}”", name.unwrap_or_default()));
+            }
+            refresh(&inner);
+        }
+    });
+    group.add_action(&move_action);
+    inner.window.insert_action_group("cesar", Some(&group));
+}
+
+fn update_load_bar(inner: &Shared) {
+    match active_view(inner) {
+        Some(v) if v.is_loading() => {
+            inner.load_bar.set_fraction(v.estimated_load_progress().max(0.05));
+            inner.load_bar.set_visible(true);
+        }
+        _ => inner.load_bar.set_visible(false),
+    }
+}
+
+/// Rename field for a folder; an empty name keeps the current one.
+fn ask_folder_name(inner: &Shared, id: FolderId, current: &str) {
+    let weak = Rc::downgrade(inner);
+    inner.sidebar_view.show_rename(id, current, move |name| {
+        if let Some(inner) = weak.upgrade()
+            && inner.sidebar.borrow_mut().rename_folder(id, &name)
+        {
+            refresh(&inner);
+        }
+    });
+}
+
+fn reload_active(inner: &Shared) {
+    if let Some(view) = active_view(inner) {
+        view.reload();
+    }
+}
+
+fn copy_active_url(inner: &Shared) {
+    if let Some(url) = active_url(inner) {
+        inner.window.clipboard().set_text(&url);
+        toast_plain(inner, "Endereço copiado");
+    }
+}
+
+/// A toast without an undo button.
+fn toast_plain(inner: &Shared, text: &str) {
+    if let Some(old) = inner.current_toast.take() {
+        old.dismiss();
+    }
+    let t = adw::Toast::builder().title(text).timeout(TOAST_SECONDS).build();
+    inner.toasts.add_toast(t.clone());
+    inner.current_toast.replace(Some(t));
+}
+
+/// Ctrl+Tab / Ctrl+Shift+Tab: moves through tabs by most recent use while Ctrl is held.
+fn cycle_recent(inner: &Shared, step: isize) {
+    let target = {
+        let mut cycle = inner.tab_cycle.borrow_mut();
+        if cycle.is_none() {
+            let order = inner.sidebar.borrow().recent_order();
+            if order.len() < 2 {
+                return;
+            }
+            *cycle = Some((order, 0));
+        }
+        let (order, pos) = cycle.as_mut().expect("cycle set above");
+        *pos = (*pos as isize + step).rem_euclid(order.len() as isize) as usize;
+        order[*pos]
+    };
+    inner.sidebar.borrow_mut().activate(target);
+    refresh(inner);
+}
+
+fn undo(inner: &Shared) {
+    if inner.sidebar.borrow_mut().undo() {
+        refresh(inner);
+    }
+}
+
+/// Shows a toast for the action just taken. Its *Desfazer* undoes only that action,
+/// and any older toast is dismissed (its action can no longer be undone).
+fn toast(inner: &Shared, text: &str) {
+    if let Some(old) = inner.current_toast.take() {
+        old.dismiss();
+    }
+    let token = inner.sidebar.borrow().undo_token();
+    let t = adw::Toast::builder()
+        .title(text)
+        .button_label("Desfazer")
+        .timeout(TOAST_SECONDS)
+        .build();
+    let weak = Rc::downgrade(inner);
+    t.connect_button_clicked(move |_| {
+        if let Some(inner) = weak.upgrade()
+            && inner.sidebar.borrow_mut().undo_if(token)
+        {
+            refresh(&inner);
+        }
+    });
+    inner.toasts.add_toast(t.clone());
+    inner.current_toast.replace(Some(t));
+}
+
+fn drop_view(inner: &Shared, id: TabId) {
+    if let Some(view) = inner.engine.borrow_mut().drop_view(id) {
+        inner.stack.remove(&view);
+    }
+}
+
+fn active_view(inner: &Shared) -> Option<webkit6::WebView> {
+    inner
+        .stack
+        .visible_child()
+        .and_then(|w| w.downcast::<webkit6::WebView>().ok())
+}
+
+fn active_url(inner: &Shared) -> Option<String> {
+    let s = inner.sidebar.borrow();
+    s.active().and_then(|id| s.tab(id).map(|t| t.url.clone()))
+}
+
+/// Shows the active tab's page (creating its WebView on first show) and redraws the sidebar.
+fn refresh(inner: &Shared) {
+    show_active(inner);
+    render_sidebar(inner);
+    schedule_save(inner);
+}
+
+/// Saves the session `SAVE_DEBOUNCE_MS` after the last change.
+fn schedule_save(inner: &Shared) {
+    if let Some(id) = inner.save_source.take() {
+        id.remove();
+    }
+    let weak = Rc::downgrade(inner);
+    let id = gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(SAVE_DEBOUNCE_MS), move || {
+        if let Some(inner) = weak.upgrade() {
+            inner.save_source.take(); // this source has fired; don't remove it again
+            save_now(&inner);
+        }
+    });
+    inner.save_source.replace(Some(id));
+}
+
+/// Saves immediately. Failures are logged, never fatal.
+fn save_now(inner: &Shared) {
+    if let Some(id) = inner.save_source.take() {
+        id.remove();
+    }
+    if let Some(store) = inner.store.borrow_mut().as_mut()
+        && let Err(e) = store.save(&inner.sidebar.borrow())
+    {
+        gtk::glib::g_warning!("cesar", "cannot save session: {e:?}");
+    }
+}
+
+fn show_active(inner: &Shared) {
+    let target = {
+        let s = inner.sidebar.borrow();
+        s.active().and_then(|id| s.tab(id).map(|t| (id, t.url.clone())))
+    };
+    let Some((id, url)) = target else {
+        inner.stack.set_visible_child_name(EMPTY_PAGE);
+        inner.load_bar.set_visible(false);
+        return;
+    };
+    let fresh = !inner.engine.borrow().has_view(id);
+    let view = inner.engine.borrow_mut().show(id, &url);
+    if fresh {
+        inner.stack.add_named(&view, Some(&format!("tab-{}", id.0)));
+        connect_view(inner, id, &view);
+    }
+    inner.stack.set_visible_child(&view);
+    update_load_bar(inner);
+    inner.last_used.borrow_mut().insert(id, std::time::Instant::now());
+    sleep_idle_tabs(inner);
+}
+
+/// Uses a (re)compiled content-blocker filter for new pages and the pages already open.
+fn apply_filter(inner: &Shared, filter: webkit6::UserContentFilter) {
+    let engine = inner.engine.borrow();
+    engine.factory().set_filter(filter.clone());
+    for id in engine.ids() {
+        if let Some(ucm) = engine.view(id).and_then(|v| v.user_content_manager()) {
+            ucm.remove_all_filters();
+            ucm.add_filter(&filter);
+        }
+    }
+}
+
+/// Unloads the pages of idle tabs (see `SleepPolicy`); they reload when shown again.
+fn sleep_idle_tabs(inner: &Shared) {
+    let active = inner.sidebar.borrow().active();
+    let now = std::time::Instant::now();
+    let awake: Vec<AwakeTab> = {
+        let engine = inner.engine.borrow();
+        let last_used = inner.last_used.borrow();
+        engine
+            .ids()
+            .into_iter()
+            .map(|id| AwakeTab {
+                id,
+                last_used: last_used.get(&id).copied().unwrap_or(now),
+                playing_audio: engine.view(id).is_some_and(|v| v.is_playing_audio()),
+            })
+            .collect()
+    };
+    for id in tabs_to_sleep(&SleepPolicy::default(), now, &awake, active) {
+        drop_view(inner, id);
+        inner.last_used.borrow_mut().remove(&id);
+    }
+}
+
+fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
+    let weak = Rc::downgrade(inner);
+    view.connect_title_notify(move |v| {
+        if let Some(inner) = weak.upgrade() {
+            let changed = inner.sidebar.borrow_mut().set_title(id, &v.title().unwrap_or_default());
+            if changed {
+                request_render(&inner);
+                schedule_save(&inner);
+            }
+        }
+    });
+    let weak = Rc::downgrade(inner);
+    view.connect_uri_notify(move |v| {
+        if let Some(inner) = weak.upgrade() {
+            let changed = v.uri().is_some_and(|uri| inner.sidebar.borrow_mut().set_url(id, &uri));
+            if changed {
+                forget_icon_if_site_changed(&inner, id, v.uri().and_then(|u| site_key(&u)));
+            }
+            if changed {
+                request_render(&inner);
+                schedule_save(&inner);
+            }
+        }
+    });
+    // A page process that crashed or passed its memory limit: drop the view; the tab
+    // reloads now if it is the active one, otherwise when it is shown again.
+    let weak = Rc::downgrade(inner);
+    view.connect_web_process_terminated(move |_, reason| {
+        if let Some(inner) = weak.upgrade() {
+            gtk::glib::g_warning!("cesar", "page process of tab {} terminated: {reason:?}", id.0);
+            drop_view(&inner, id);
+            inner.last_used.borrow_mut().remove(&id);
+            refresh(&inner);
+        }
+    });
+    for notify in ["estimated-load-progress", "is-loading"] {
+        let weak = Rc::downgrade(inner);
+        view.connect_notify_local(Some(notify), move |v, _| {
+            if let Some(inner) = weak.upgrade()
+                && active_view(&inner).as_ref() == Some(v)
+            {
+                update_load_bar(&inner);
+            }
+        });
+    }
+    // Ctrl+click or middle click on a link: open it in a background tab.
+    let weak = Rc::downgrade(inner);
+    view.connect_decide_policy(move |_, decision, kind| {
+        if kind != webkit6::PolicyDecisionType::NavigationAction {
+            return false;
+        }
+        let Some(nav) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>() else {
+            return false;
+        };
+        let Some(action) = nav.navigation_action() else {
+            return false;
+        };
+        let ctrl = action.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
+        let middle = action.mouse_button() == MIDDLE_BUTTON;
+        if action.navigation_type() != webkit6::NavigationType::LinkClicked || !(ctrl || middle) {
+            return false;
+        }
+        let (Some(inner), Some(uri)) = (weak.upgrade(), action.request().and_then(|r| r.uri())) else {
+            return false;
+        };
+        decision.ignore();
+        inner.sidebar.borrow_mut().open_in_background(&uri);
+        request_render(&inner);
+        schedule_save(&inner);
+        true
+    });
+    // target=_blank, window.open, "open in new window": a new foreground tab whose page
+    // stays related to its opener.
+    let weak = Rc::downgrade(inner);
+    view.connect_create(move |opener, action| {
+        let inner = weak.upgrade()?;
+        let uri = action
+            .request()
+            .and_then(|r| r.uri())
+            .map(|u| u.to_string())
+            .unwrap_or_default();
+        let id = inner.sidebar.borrow_mut().new_tab(&uri);
+        let related = inner.engine.borrow().factory().create_related(opener);
+        inner.engine.borrow_mut().adopt(id, related.clone());
+        inner.stack.add_named(&related, Some(&format!("tab-{}", id.0)));
+        connect_view(&inner, id, &related);
+        let weak = Rc::downgrade(&inner);
+        gtk::glib::idle_add_local_once(move || {
+            if let Some(inner) = weak.upgrade() {
+                refresh(&inner);
+            }
+        });
+        Some(related.upcast())
+    });
+    let weak = Rc::downgrade(inner);
+    view.connect_favicon_notify(move |v| {
+        if let Some(inner) = weak.upgrade() {
+            let site = v.uri().and_then(|u| site_key(&u));
+            match v.favicon() {
+                Some(texture) => {
+                    inner.icons.borrow_mut().insert(id, texture);
+                    inner.icon_sites.borrow_mut().insert(id, site);
+                }
+                // WebKit clears the favicon when a navigation starts; keep ours while
+                // the tab stays on the same site.
+                None => forget_icon_if_site_changed(&inner, id, site),
+            }
+            request_render(&inner);
+        }
+    });
+    let weak = Rc::downgrade(inner);
+    view.connect_load_changed(move |v, _| {
+        // Only the active tab's back/forward state is shown.
+        if let Some(inner) = weak.upgrade()
+            && active_view(&inner).as_ref() == Some(v)
+        {
+            request_render(&inner);
+        }
+    });
+}
+
+/// Folds or unfolds the sidebar with a width animation. Expanded content is shown while
+/// the width changes (clipped), and swapped for the folded layout at the end of folding.
+fn toggle_fold(inner: &Shared) {
+    let folding = !inner.folded.get();
+    let (from, to) = if folding {
+        (SIDEBAR_WIDTH, SIDEBAR_WIDTH_FOLDED)
+    } else {
+        (SIDEBAR_WIDTH_FOLDED, SIDEBAR_WIDTH)
+    };
+    if !folding {
+        inner.folded.set(false);
+        inner.sidebar_view.set_animating(true);
+        render_sidebar(inner);
+    }
+    inner.sidebar_view.animate_fold_icons(!folding);
+    let weak = Rc::downgrade(inner);
+    inner.sidebar_view.animate_width(from, to, move || {
+        if let Some(inner) = weak.upgrade() {
+            inner.sidebar_view.set_animating(false);
+            inner.folded.set(folding);
+            render_sidebar(&inner);
+            if folding {
+                inner.sidebar_view.fade_in();
+            }
+        }
+    });
+}
+
+/// Drops a tab's favicon when it now shows another site, so the new site's icon is
+/// looked up; on the same site the current icon stays.
+fn forget_icon_if_site_changed(inner: &Shared, id: TabId, site: Option<String>) {
+    let same = inner.icon_sites.borrow().get(&id).is_some_and(|known| *known == site);
+    if !same {
+        inner.icons.borrow_mut().remove(&id);
+        inner.icon_sites.borrow_mut().remove(&id);
+        inner.icons_requested.borrow_mut().remove(&id);
+    }
+}
+
+/// Asks the favicon database (once per tab) for icons of tabs that have none yet,
+/// e.g. restored tabs that are not loaded.
+fn request_missing_icons(inner: &Shared) {
+    let Some(db) = inner.engine.borrow().factory().favicon_database() else {
+        return;
+    };
+    let wanted: Vec<(TabId, String)> = {
+        let s = inner.sidebar.borrow();
+        let icons = inner.icons.borrow();
+        let mut asked = inner.icons_requested.borrow_mut();
+        s.visual_order()
+            .into_iter()
+            .filter(|id| !icons.contains_key(id) && asked.insert(*id))
+            .filter_map(|id| s.tab(id).map(|t| (id, t.url.clone())))
+            .collect()
+    };
+    for (id, url) in wanted {
+        let weak = Rc::downgrade(inner);
+        let url_for_site = url.clone();
+        db.favicon(&url, None::<&gtk::gio::Cancellable>, move |result| {
+            if let (Some(inner), Ok(texture)) = (weak.upgrade(), result) {
+                inner.icons.borrow_mut().insert(id, texture);
+                inner.icon_sites.borrow_mut().insert(id, site_key(&url_for_site));
+                request_render(&inner);
+            }
+        });
+    }
+}
+
+/// Coalesces page-driven updates (title, URL, load state) into one redraw per idle.
+fn request_render(inner: &Shared) {
+    if inner.render_pending.replace(true) {
+        return;
+    }
+    let weak = Rc::downgrade(inner);
+    gtk::glib::idle_add_local_once(move || {
+        if let Some(inner) = weak.upgrade() {
+            inner.render_pending.set(false);
+            render_sidebar(&inner);
+        }
+    });
+}
+
+fn render_sidebar(inner: &Shared) {
+    let nav = match active_view(inner) {
+        Some(v) => NavState {
+            host: v
+                .uri()
+                .and_then(|u| url::Url::parse(&u).ok())
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_default(),
+            can_back: v.can_go_back(),
+            can_forward: v.can_go_forward(),
+        },
+        None => NavState {
+            host: String::new(),
+            can_back: false,
+            can_forward: false,
+        },
+    };
+    request_missing_icons(inner);
+    inner
+        .sidebar_view
+        .render(&inner.sidebar.borrow(), inner.folded.get(), &nav, &inner.icons.borrow());
+}

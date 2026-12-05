@@ -1,0 +1,809 @@
+//! Draws the `Sidebar` model as GTK widgets. Stateless: `render` rebuilds the body
+//! from the model; user input is reported through `SidebarAction`.
+
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gdk, pango};
+
+use super::metrics::*;
+use super::panel_icon::PanelIcon;
+use super::squircle_bin::SquircleBin;
+use super::width_clip::WidthClip;
+use crate::model::{Folder, FolderId, Sidebar, Tab, TabId};
+
+/// What a right-click was on.
+#[derive(Clone, Copy)]
+pub enum MenuTarget {
+    Tab(TabId),
+    Pin(TabId),
+    Folder(FolderId),
+}
+
+pub enum SidebarAction {
+    /// Right-click; coordinates are relative to the sidebar widget.
+    ContextMenu(MenuTarget, f64, f64),
+    Activate(TabId),
+    Close(TabId),
+    Pin(TabId),
+    Unpin(TabId),
+    ToggleFolder(FolderId),
+    /// Folded sidebar: show the folder's tabs in a popover.
+    ShowFolder(FolderId),
+    NewTab,
+    ClearLoose,
+    OpenAddress,
+    Back,
+    Forward,
+    ToggleFold,
+}
+
+/// Navigation info for the active tab, shown in the top bar and address row.
+pub struct NavState {
+    pub host: String,
+    pub can_back: bool,
+    pub can_forward: bool,
+}
+
+type OnAction = Rc<dyn Fn(SidebarAction)>;
+
+type FolderWidgets = (gtk::Widget, Option<(gtk::Revealer, gtk::Image)>);
+
+/// Known favicons by tab.
+pub type Icons = std::collections::HashMap<TabId, gdk::Texture>;
+
+pub struct SidebarView {
+    clip: WidthClip,
+    fold_icon: PanelIcon,
+    /// Folder rows of the last render: row widget and, when expanded, its revealer + chevron.
+    folders: std::cell::RefCell<std::collections::HashMap<FolderId, FolderWidgets>>,
+    /// Icon of the folded layout's expand button (rebuilt with the layout).
+    unfold_icon: std::cell::RefCell<Option<PanelIcon>>,
+    root: gtk::Box,
+    body: gtk::Box,
+    nav_buttons: gtk::Box,
+    top_spacer: gtk::Box,
+    back: gtk::Button,
+    forward: gtk::Button,
+    on_action: OnAction,
+    /// While the fold animation runs, `render` must not reset the width.
+    animating: std::cell::Cell<bool>,
+}
+
+fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
+    gtk::Button::builder()
+        .icon_name(icon)
+        .tooltip_text(tooltip)
+        .css_classes(["flat", "icon-button"])
+        .valign(gtk::Align::Center)
+        .build()
+}
+
+/// Wraps an icon button in a round hover background (radius = half the 32 px button).
+fn round_hover(button: &gtk::Button) -> SquircleBin {
+    let bin = hover_bin(ICON_HOVER_RADIUS, None);
+    bin.set_child(Some(button));
+    bin.set_valign(gtk::Align::Center);
+    bin.set_halign(gtk::Align::Center);
+    bin
+}
+
+fn emit(on: &OnAction, button: &gtk::Button, make: impl Fn() -> SidebarAction + 'static) {
+    let on = on.clone();
+    button.connect_clicked(move |_| on(make()));
+}
+
+/// A squircle container whose background lights up on hover (unless `base` is set).
+fn hover_bin(radius: f64, base: Option<gdk::RGBA>) -> SquircleBin {
+    let bin = SquircleBin::new(radius);
+    bin.set_background(base);
+    if base.is_none() {
+        let motion = gtk::EventControllerMotion::new();
+        let enter = bin.downgrade();
+        motion.connect_enter(move |_, _, _| {
+            if let Some(b) = enter.upgrade() {
+                b.set_background(Some(hover_bg()));
+            }
+        });
+        let leave = bin.downgrade();
+        motion.connect_leave(move |_| {
+            if let Some(b) = leave.upgrade() {
+                b.set_background(None);
+            }
+        });
+        bin.add_controller(motion);
+    }
+    bin
+}
+
+fn host_of(tab: &Tab) -> String {
+    url::Url::parse(&tab.url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// Site icon: the page's favicon when known, otherwise a coloured letter tile.
+fn favicon(tab: &Tab, size: i32, letter_class: &str, icon: Option<&gdk::Texture>) -> SquircleBin {
+    if let Some(texture) = icon {
+        let tile = SquircleBin::new(if size > 16 { 5.0 } else { FAVICON_RADIUS });
+        tile.set_size_request(size, size);
+        tile.set_valign(gtk::Align::Center);
+        tile.set_halign(gtk::Align::Center);
+        let image = gtk::Image::from_paintable(Some(texture));
+        image.set_pixel_size(size);
+        tile.set_child(Some(&image));
+        return tile;
+    }
+    let host = host_of(tab);
+    let letter = host
+        .trim_start_matches("www.")
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "·".into());
+    let tile = SquircleBin::new(if size > 16 { 6.0 } else { FAVICON_RADIUS });
+    tile.set_background(Some(tile_color(&host)));
+    tile.set_size_request(size, size);
+    tile.set_valign(gtk::Align::Center);
+    tile.set_halign(gtk::Align::Center);
+    let label = gtk::Label::builder().label(letter).css_classes([letter_class]).build();
+    tile.set_child(Some(&label));
+    tile
+}
+
+impl SidebarView {
+    pub fn new(on_action: impl Fn(SidebarAction) + 'static) -> Self {
+        let on_action: OnAction = Rc::new(on_action);
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .css_classes(["cesar-sidebar"])
+            .width_request(SIDEBAR_WIDTH)
+            .hexpand(false)
+            .build();
+
+        let top = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .height_request(32)
+            .build();
+        let controls = gtk::WindowControls::new(gtk::PackType::Start);
+        controls.set_decoration_layout(Some("close,minimize,maximize:"));
+        controls.set_valign(gtk::Align::Center);
+        top.append(&controls);
+        let spacer = gtk::Box::builder().hexpand(true).build();
+        top.append(&spacer);
+        let nav_buttons = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(2)
+            .build();
+        let fold = icon_button("cesar-sidebar", "Dobrar coluna · Ctrl+S");
+        let fold_icon = PanelIcon::for_button(&fold, true);
+        emit(&on_action, &fold, || SidebarAction::ToggleFold);
+        let back = icon_button("go-previous-symbolic", "Voltar · Alt+←");
+        emit(&on_action, &back, || SidebarAction::Back);
+        let forward = icon_button("go-next-symbolic", "Avançar · Alt+→");
+        emit(&on_action, &forward, || SidebarAction::Forward);
+        nav_buttons.append(&round_hover(&fold));
+        nav_buttons.append(&round_hover(&back));
+        nav_buttons.append(&round_hover(&forward));
+        top.append(&nav_buttons);
+        let handle = gtk::WindowHandle::builder().child(&top).build();
+        root.append(&handle);
+
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .vexpand(true)
+            .build();
+        root.append(&body);
+
+        let clip = WidthClip::new(&root);
+        clip.set_width_request(SIDEBAR_WIDTH);
+        SidebarView {
+            clip,
+            fold_icon,
+            unfold_icon: std::cell::RefCell::new(None),
+            folders: std::cell::RefCell::new(std::collections::HashMap::new()),
+            root,
+            body,
+            nav_buttons,
+            top_spacer: spacer,
+            back,
+            forward,
+            on_action,
+            animating: std::cell::Cell::new(false),
+        }
+    }
+
+    /// The widget to put in the window (the sidebar seen through its animated clip).
+    pub fn widget(&self) -> &WidthClip {
+        &self.clip
+    }
+
+    /// Fades the sidebar content in (after the folded/expanded layout is swapped).
+    pub fn fade_in(&self) {
+        let root = self.root.downgrade();
+        let target = adw::CallbackAnimationTarget::new(move |v| {
+            if let Some(r) = root.upgrade() {
+                r.set_opacity(v);
+            }
+        });
+        let anim = adw::TimedAnimation::new(&self.root, 0.0, 1.0, LAYOUT_FADE_MS, target);
+        anim.set_easing(adw::Easing::EaseOutCubic);
+        anim.play();
+    }
+
+    /// Reports right-clicks on `widget` as `SidebarAction::ContextMenu`.
+    fn on_right_click(&self, widget: &impl IsA<gtk::Widget>, target: MenuTarget) {
+        let gesture = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+        let on = self.on_action.clone();
+        let root = self.root.downgrade();
+        let source = widget.as_ref().downgrade();
+        gesture.connect_pressed(move |g, _, x, y| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            if let (Some(root), Some(source)) = (root.upgrade(), source.upgrade())
+                && let Some(p) = source.compute_point(&root, &gtk::graphene::Point::new(x as f32, y as f32))
+            {
+                on(SidebarAction::ContextMenu(target, p.x() as f64, p.y() as f64));
+            }
+        });
+        widget.add_controller(gesture);
+    }
+
+    /// Animates the sidebar width between expanded and folded; `on_done` runs at the end.
+    pub fn animate_width(&self, from: i32, to: i32, on_done: impl Fn() + 'static) {
+        self.animating.set(true);
+        let clip = self.clip.downgrade();
+        let target = adw::CallbackAnimationTarget::new(move |v| {
+            if let Some(c) = clip.upgrade() {
+                c.set_width_request(v.round() as i32);
+            }
+        });
+        let anim = adw::TimedAnimation::new(&self.clip, from as f64, to as f64, FOLD_ANIMATION_MS, target);
+        anim.set_easing(adw::Easing::EaseOutCubic);
+        anim.connect_done(move |_| on_done());
+        anim.play();
+    }
+
+    /// Animates both fold icons (expanded and folded layouts) towards `expanded`.
+    pub fn animate_fold_icons(&self, expanded: bool) {
+        self.fold_icon.animate_expanded(expanded);
+        if let Some(icon) = self.unfold_icon.borrow().as_ref() {
+            icon.animate_expanded(expanded);
+        }
+    }
+
+    pub fn set_animating(&self, on: bool) {
+        self.animating.set(on);
+    }
+
+    pub fn render(&self, s: &Sidebar, folded: bool, nav: &NavState, icons: &Icons) {
+        let width = if folded { SIDEBAR_WIDTH_FOLDED } else { SIDEBAR_WIDTH };
+        self.root.set_width_request(width);
+        if !self.animating.get() {
+            self.clip.set_width_request(width);
+            self.fold_icon.set_expanded(!folded);
+        }
+        if folded {
+            self.root.add_css_class("folded");
+        } else {
+            self.root.remove_css_class("folded");
+        }
+        self.nav_buttons.set_visible(!folded);
+        // Folded, only the window controls stay in the top row; the spacer would add
+        // box spacing and push the row past the 64 px sidebar.
+        self.top_spacer.set_visible(!folded);
+        self.back.set_sensitive(nav.can_back);
+        self.forward.set_sensitive(nav.can_forward);
+        self.folders.borrow_mut().clear();
+        while let Some(child) = self.body.first_child() {
+            self.body.remove(&child);
+        }
+        let active = s.active();
+
+        self.body.append(&self.address_row(folded, nav));
+        if !(folded && s.pins().is_empty()) {
+            self.body.append(&self.pins(s, active, folded, icons));
+            self.body.append(&divider());
+        }
+
+        let list = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        for f in s.folders() {
+            list.append(&self.folder(s, f, active, folded, icons));
+        }
+        if !s.folders().is_empty() {
+            let d = divider();
+            d.set_margin_top(6);
+            d.set_margin_bottom(6);
+            list.append(&d);
+        }
+        if folded {
+            list.append(&self.folded_new_tab());
+        } else {
+            list.append(&self.new_tab_row(!s.loose().is_empty()));
+        }
+        for &id in s.loose() {
+            if let Some(tab) = s.tab(id) {
+                list.append(&self.tab_row(tab, active == Some(id), folded, icons));
+            }
+        }
+        let scroller = gtk::ScrolledWindow::builder()
+            .child(&list)
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        self.body.append(&scroller);
+    }
+
+    fn address_row(&self, folded: bool, nav: &NavState) -> gtk::Widget {
+        if folded {
+            let unfold = icon_button("cesar-sidebar", "Expandir coluna · Ctrl+S");
+            self.unfold_icon.replace(Some(PanelIcon::for_button(&unfold, false)));
+            emit(&self.on_action, &unfold, || SidebarAction::ToggleFold);
+            let search = icon_button("cesar-search", "Buscar · Ctrl+T");
+            emit(&self.on_action, &search, || SidebarAction::OpenAddress);
+            let col = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(6)
+                .halign(gtk::Align::Center)
+                .build();
+            col.append(&round_hover(&unfold));
+            col.append(&round_hover(&search));
+            return col.upcast();
+        }
+        let bin = SquircleBin::new(10.0);
+        bin.set_background(Some(hover_bg()));
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        let shield = gtk::Image::from_icon_name("cesar-shield");
+        shield.add_css_class("shield");
+        row.append(&shield);
+        let host = if nav.host.is_empty() {
+            "Buscar ou digitar endereço".to_string()
+        } else {
+            nav.host.clone()
+        };
+        let label = gtk::Label::builder()
+            .label(host)
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .max_width_chars(1)
+            .css_classes(["address-text"])
+            .build();
+        row.append(&label);
+        let button = gtk::Button::builder()
+            .child(&row)
+            .css_classes(["flat"])
+            .height_request(38)
+            .tooltip_text("Buscar ou digitar endereço · Ctrl+L")
+            .build();
+        emit(&self.on_action, &button, || SidebarAction::OpenAddress);
+        bin.set_child(Some(&button));
+        bin.upcast()
+    }
+
+    fn pins(&self, s: &Sidebar, active: Option<TabId>, folded: bool, icons: &Icons) -> gtk::Widget {
+        if s.pins().is_empty() {
+            let bin = SquircleBin::new(PIN_RADIUS);
+            bin.set_border(Some((subtle_border(), 1.0)));
+            bin.set_height_request(40);
+            bin.set_child(Some(
+                &gtk::Label::builder()
+                    .label("Fixe abas aqui · Ctrl+D")
+                    .css_classes(["pins-empty"])
+                    .build(),
+            ));
+            return bin.upcast();
+        }
+        let grid = gtk::Grid::builder()
+            .column_spacing(6)
+            .row_spacing(6)
+            .column_homogeneous(true)
+            .build();
+        let cols = if folded { 1 } else { PIN_COLUMNS };
+        for (i, &id) in s.pins().iter().enumerate() {
+            let Some(tab) = s.tab(id) else { continue };
+            let is_active = active == Some(id);
+            let bin = SquircleBin::new(PIN_RADIUS);
+            bin.set_background(Some(if is_active { selected_bg() } else { pin_bg() }));
+            if is_active {
+                bin.set_border(Some((accent(), 1.0)));
+            }
+            let button = gtk::Button::builder()
+                .child(&favicon(tab, 20, "pin-letter", icons.get(&id)))
+                .css_classes(["flat"])
+                .height_request(40)
+                .hexpand(true)
+                .tooltip_text(tab.display_title())
+                .build();
+            emit(&self.on_action, &button, move || SidebarAction::Activate(id));
+            bin.set_child(Some(&button));
+            let overlay = gtk::Overlay::builder().child(&bin).css_classes(["pin"]).build();
+            let unpin = gtk::Button::builder()
+                .icon_name("cesar-unpin")
+                .tooltip_text("Desafixar · Ctrl+D")
+                .css_classes(["flat", "row-action"])
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::Start)
+                .build();
+            emit(&self.on_action, &unpin, move || SidebarAction::Unpin(id));
+            overlay.add_overlay(&unpin);
+            self.on_right_click(&overlay, MenuTarget::Pin(id));
+            grid.attach(&overlay, i as i32 % cols, i as i32 / cols, 1, 1);
+        }
+        // Keep the grid at `cols` columns even when the last row is not full.
+        let n = s.pins().len() as i32;
+        for i in n..((n + cols - 1) / cols) * cols {
+            grid.attach(
+                &gtk::Box::new(gtk::Orientation::Horizontal, 0),
+                i % cols,
+                i / cols,
+                1,
+                1,
+            );
+        }
+        grid.upcast()
+    }
+
+    fn folder(&self, s: &Sidebar, f: &Folder, active: Option<TabId>, folded: bool, icons: &Icons) -> gtk::Widget {
+        let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        let header = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+        let chevron = gtk::Image::from_icon_name("pan-end-symbolic");
+        chevron.add_css_class("chevron");
+        if f.open {
+            chevron.add_css_class("open");
+        }
+        if !folded {
+            header.append(&chevron);
+        }
+        header.append(&gtk::Image::from_icon_name("cesar-folder"));
+        if !folded {
+            header.append(
+                &gtk::Label::builder()
+                    .label(&f.name)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(pango::EllipsizeMode::End)
+                    .max_width_chars(1)
+                    .css_classes(["folder-name"])
+                    .build(),
+            );
+            header.append(
+                &gtk::Label::builder()
+                    .label(f.tabs.len().to_string())
+                    .css_classes(["count"])
+                    .build(),
+            );
+        } else {
+            header.set_halign(gtk::Align::Center);
+        }
+        let button = gtk::Button::builder()
+            .child(&header)
+            .css_classes(["flat"])
+            .height_request(34)
+            .tooltip_text(format!("{} · {} abas", f.name, f.tabs.len()))
+            .build();
+        let id = f.id;
+        if folded {
+            emit(&self.on_action, &button, move || SidebarAction::ShowFolder(id));
+        } else {
+            emit(&self.on_action, &button, move || SidebarAction::ToggleFolder(id));
+        }
+        let bin = hover_bin(ROW_RADIUS, None);
+        bin.set_child(Some(&button));
+        self.on_right_click(&bin, MenuTarget::Folder(id));
+        col.append(&bin);
+        if !folded {
+            let tabs = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(2)
+                .margin_start(16)
+                .margin_top(2)
+                .build();
+            for &tid in &f.tabs {
+                if let Some(tab) = s.tab(tid) {
+                    tabs.append(&self.tab_row(tab, active == Some(tid), folded, icons));
+                }
+            }
+            if f.tabs.is_empty() {
+                tabs.append(
+                    &gtk::Label::builder()
+                        .label("Pasta vazia")
+                        .xalign(0.0)
+                        .margin_start(10)
+                        .height_request(30)
+                        .css_classes(["muted-action"])
+                        .build(),
+                );
+            }
+            let revealer = gtk::Revealer::builder()
+                .child(&tabs)
+                .reveal_child(f.open)
+                .transition_type(gtk::RevealerTransitionType::SlideDown)
+                .transition_duration(FOLDER_OPEN_MS)
+                .build();
+            col.append(&revealer);
+            self.folders
+                .borrow_mut()
+                .insert(id, (bin.clone().upcast(), Some((revealer, chevron))));
+        } else {
+            self.folders.borrow_mut().insert(id, (bin.clone().upcast(), None));
+        }
+        col.upcast()
+    }
+
+    /// Animates a folder open/closed in place (expanded sidebar). False if it is not shown.
+    pub fn animate_folder(&self, id: FolderId, open: bool) -> bool {
+        let folders = self.folders.borrow();
+        let Some((_, Some((revealer, chevron)))) = folders.get(&id) else {
+            return false;
+        };
+        revealer.set_transition_duration(if open { FOLDER_OPEN_MS } else { FOLDER_CLOSE_MS });
+        revealer.set_reveal_child(open);
+        if open {
+            chevron.add_css_class("open");
+        } else {
+            chevron.remove_css_class("open");
+        }
+        true
+    }
+
+    /// The folder's row, to anchor popovers (rename, folded tab list) to it.
+    pub fn folder_anchor(&self, id: FolderId) -> Option<gtk::Widget> {
+        self.folders.borrow().get(&id).map(|(w, _)| w.clone())
+    }
+
+    /// Popover listing a folder's tabs, growing from the folder row (folded sidebar).
+    pub fn show_folder_tabs(&self, id: FolderId, s: &Sidebar, icons: &Icons) {
+        let (Some(anchor), Some(folder)) = (self.folder_anchor(id), s.folders().iter().find(|f| f.id == id)) else {
+            return;
+        };
+        let list = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(6)
+            .margin_end(6)
+            .width_request(240)
+            .build();
+        list.append(
+            &gtk::Label::builder()
+                .label(&folder.name)
+                .xalign(0.0)
+                .margin_start(8)
+                .margin_bottom(4)
+                .css_classes(["folder-name"])
+                .build(),
+        );
+        let popover = gtk::Popover::builder()
+            .child(&list)
+            .position(gtk::PositionType::Right)
+            .has_arrow(false)
+            .build();
+        for &tid in &folder.tabs {
+            let Some(tab) = s.tab(tid) else { continue };
+            let row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(10)
+                .margin_start(8)
+                .build();
+            row.append(&favicon(tab, 16, "favicon-letter", icons.get(&tid)));
+            row.append(
+                &gtk::Label::builder()
+                    .label(tab.display_title())
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(pango::EllipsizeMode::End)
+                    .max_width_chars(1)
+                    .css_classes(["tab-title"])
+                    .build(),
+            );
+            let button = gtk::Button::builder()
+                .child(&row)
+                .css_classes(["flat"])
+                .height_request(34)
+                .build();
+            let on = self.on_action.clone();
+            let pop = popover.downgrade();
+            button.connect_clicked(move |_| {
+                if let Some(p) = pop.upgrade() {
+                    p.popdown();
+                }
+                on(SidebarAction::Activate(tid));
+            });
+            let bin = hover_bin(ROW_RADIUS, None);
+            bin.set_child(Some(&button));
+            list.append(&bin);
+        }
+        if folder.tabs.is_empty() {
+            list.append(
+                &gtk::Label::builder()
+                    .label("Pasta vazia")
+                    .xalign(0.0)
+                    .margin_start(8)
+                    .css_classes(["muted-action"])
+                    .build(),
+            );
+        }
+        popover.set_parent(&anchor);
+        popover.connect_closed(|p| {
+            let p = p.clone();
+            gtk::glib::idle_add_local_once(move || p.unparent());
+        });
+        popover.popup();
+    }
+
+    /// Inline rename field in a popover growing from the folder row.
+    pub fn show_rename(&self, id: FolderId, current: &str, on_done: impl Fn(String) + 'static) {
+        let Some(anchor) = self.folder_anchor(id) else { return };
+        let entry = gtk::Entry::builder().text(current).width_chars(22).build();
+        let popover = gtk::Popover::builder()
+            .child(&entry)
+            .position(gtk::PositionType::Bottom)
+            .has_arrow(false)
+            .build();
+        let pop = popover.downgrade();
+        entry.connect_activate(move |e| {
+            on_done(e.text().to_string());
+            if let Some(p) = pop.upgrade() {
+                p.popdown();
+            }
+        });
+        popover.set_parent(&anchor);
+        popover.connect_closed(|p| {
+            let p = p.clone();
+            gtk::glib::idle_add_local_once(move || p.unparent());
+        });
+        popover.popup();
+        entry.grab_focus();
+        entry.select_region(0, -1);
+    }
+
+    /// Folded "Nova aba": a plus inside a dashed squircle.
+    fn folded_new_tab(&self) -> gtk::Widget {
+        let button = gtk::Button::builder()
+            .icon_name("list-add-symbolic")
+            .css_classes(["flat", "icon-button"])
+            .tooltip_text("Nova aba · Ctrl+T")
+            .height_request(34)
+            .hexpand(true)
+            .build();
+        emit(&self.on_action, &button, || SidebarAction::NewTab);
+        let bin = hover_bin(ROW_RADIUS, None);
+        bin.set_border(Some((subtle_border(), 1.0)));
+        bin.set_border_dash(&NEW_TAB_DASH);
+        bin.set_child(Some(&button));
+        bin.upcast()
+    }
+
+    fn new_tab_row(&self, can_clear: bool) -> gtk::Widget {
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(4)
+            .build();
+        let inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .margin_start(10)
+            .build();
+        inner.append(&gtk::Image::from_icon_name("list-add-symbolic"));
+        inner.append(
+            &gtk::Label::builder()
+                .label("Nova aba")
+                .css_classes(["muted-action"])
+                .build(),
+        );
+        let new_tab = gtk::Button::builder()
+            .child(&inner)
+            .css_classes(["flat"])
+            .height_request(34)
+            .hexpand(true)
+            .tooltip_text("Ctrl+T")
+            .build();
+        emit(&self.on_action, &new_tab, || SidebarAction::NewTab);
+        let bin = hover_bin(ROW_RADIUS, None);
+        bin.set_child(Some(&new_tab));
+        bin.set_hexpand(true);
+        row.append(&bin);
+        if can_clear {
+            let clear = gtk::Button::builder()
+                .label("Limpar")
+                .css_classes(["flat", "clear-button"])
+                .tooltip_text("Arquiva as abas não fixadas")
+                .height_request(26)
+                .build();
+            emit(&self.on_action, &clear, || SidebarAction::ClearLoose);
+            clear.set_valign(gtk::Align::Center);
+            row.append(&clear);
+        }
+        row.upcast()
+    }
+
+    fn tab_row(&self, tab: &Tab, is_active: bool, folded: bool, icons: &Icons) -> gtk::Widget {
+        let id = tab.id;
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(2)
+            .css_classes(["tab-row"])
+            .build();
+        if is_active {
+            row.add_css_class("active");
+        }
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .margin_start(if folded { 0 } else { 10 })
+            .build();
+        content.append(&favicon(tab, 16, "favicon-letter", icons.get(&tab.id)));
+        if folded {
+            content.set_halign(gtk::Align::Center);
+        } else {
+            let title = gtk::Label::builder()
+                .label(tab.display_title())
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .max_width_chars(1)
+                .css_classes(["tab-title"])
+                .build();
+            if is_active {
+                title.add_css_class("active");
+            }
+            content.append(&title);
+        }
+        let open = gtk::Button::builder()
+            .child(&content)
+            .css_classes(["flat"])
+            .height_request(34)
+            .hexpand(true)
+            .tooltip_text(if folded { tab.display_title() } else { host_of(tab) })
+            .build();
+        emit(&self.on_action, &open, move || SidebarAction::Activate(id));
+        row.append(&open);
+        if !folded {
+            let pin = gtk::Button::builder()
+                .icon_name("cesar-pin")
+                .tooltip_text("Fixar · Ctrl+D")
+                .css_classes(["flat", "row-action"])
+                .build();
+            emit(&self.on_action, &pin, move || SidebarAction::Pin(id));
+            row.append(&pin);
+            let close = gtk::Button::builder()
+                .icon_name("window-close-symbolic")
+                .tooltip_text("Fechar · Ctrl+W")
+                .css_classes(["flat", "row-action", "close"])
+                .margin_end(4)
+                .build();
+            emit(&self.on_action, &close, move || SidebarAction::Close(id));
+            row.append(&close);
+        }
+        let bin = hover_bin(ROW_RADIUS, if is_active { Some(selected_bg()) } else { None });
+        bin.set_child(Some(&row));
+        self.on_right_click(&bin, MenuTarget::Tab(id));
+        bin.upcast()
+    }
+}
+
+fn divider() -> gtk::Widget {
+    gtk::Box::builder()
+        .css_classes(["divider"])
+        .height_request(1)
+        .build()
+        .upcast()
+}

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Cesar
+GenericName=Navegador
+Comment=Navegador pequeno, rápido e silencioso
+Exec=cesar %u
+Icon=app.cesar.Cesar
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=app.cesar.Cesar
+StartupNotify=true

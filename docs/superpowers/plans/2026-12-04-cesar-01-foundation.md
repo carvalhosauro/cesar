@@ -15,7 +15,7 @@
 - Plataforma: Fedora 43, KDE Plasma 6, Wayland. Pacotes de sistema: `gtk4-devel libadwaita-devel webkitgtk6.0-devel sqlite-devel`.
 - Crates: `gtk4` com feature `v4_14`, `libadwaita` com feature `v1_5`, `webkit6` (WebKitGTK 6.0). Versões: as mais recentes compatíveis entre si no momento do `cargo add`; travar no `Cargo.lock`.
 - Botões da janela **à esquerda**, ordem macOS: decoration layout `"close,minimize,maximize:"`.
-- Largura da lateral: **252 px** expandida, **64 px** dobrada. Fixados em grade de **4 colunas** (1 coluna dobrada). Margem do conteúdo **8 px**.
+- Largura da lateral: **252 px** expandida, **72 px** dobrada. Fixados em grade de **4 colunas** (1 coluna dobrada). Margem do conteúdo **8 px**.
 - **Cantos G2 (squircle)** em todo elemento arredondado: corner smoothing do Figma com suavização **0,6**; raios concêntricos (`interno = externo − espaço`, mínimo 0). Raios: janela 14 · moldura da página 6 · menus/popovers 14 · diálogos 16 · fixados 10 · abas/botões 8. Nunca `border-radius` do CSS para esses elementos (exceto o fallback da moldura, Task 6).
 - Abas novas entram **no topo** das abas soltas. Pastas sempre acima de "Nova aba". Pastas têm **1 nível**.
 - Textos da UI em português, exatamente: `Nova aba`, `Limpar`, `Fixe abas aqui · Ctrl+D`, `Aba fechada`, `Aba fixada`, `Desafixada — voltou para as abas`, `Desfazer`, `N abas arquivadas` / `1 aba arquivada`.

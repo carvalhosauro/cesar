@@ -1,0 +1,94 @@
+//! `ViewFactory` backed by WebKitGTK: every WebView shares the profile's network session
+//! (cookies, storage and cache live in the profile's directories).
+
+use webkit6::prelude::*;
+
+use crate::engine::ViewFactory;
+use crate::profile::ProfilePaths;
+
+/// Web (page) process memory limit; above the thresholds WebKit frees caches, and a
+/// process past the limit is terminated (the tab reloads when shown).
+const WEB_PROCESS_MEMORY_LIMIT_MB: u32 = 1536;
+const NETWORK_PROCESS_MEMORY_LIMIT_MB: u32 = 512;
+const CONSERVATIVE_THRESHOLD: f64 = 0.33;
+const STRICT_THRESHOLD: f64 = 0.5;
+
+pub struct WebKitFactory {
+    session: webkit6::NetworkSession,
+    context: webkit6::WebContext,
+    /// Content-blocker filter applied to every new page, once compiled.
+    filter: std::cell::RefCell<Option<webkit6::UserContentFilter>>,
+}
+
+fn pressure(limit_mb: u32) -> webkit6::MemoryPressureSettings {
+    let mut settings = webkit6::MemoryPressureSettings::new();
+    settings.set_memory_limit(limit_mb);
+    settings.set_conservative_threshold(CONSERVATIVE_THRESHOLD);
+    settings.set_strict_threshold(STRICT_THRESHOLD);
+    settings
+}
+
+impl WebKitFactory {
+    pub fn new(paths: &ProfilePaths) -> Self {
+        for dir in [&paths.data, &paths.cache] {
+            if let Err(e) = std::fs::create_dir_all(dir) {
+                gtk::glib::g_warning!("cesar", "cannot create {}: {e}", dir.display());
+            }
+        }
+        webkit6::NetworkSession::set_memory_pressure_settings(&mut pressure(NETWORK_PROCESS_MEMORY_LIMIT_MB));
+        let session = webkit6::NetworkSession::new(paths.data.to_str(), paths.cache.to_str());
+        let context = webkit6::WebContext::builder()
+            .memory_pressure_settings(&pressure(WEB_PROCESS_MEMORY_LIMIT_MB))
+            .build();
+        // Smaller caches than the default browser model; no page cache for back/forward.
+        context.set_cache_model(webkit6::CacheModel::DocumentBrowser);
+        if let Some(manager) = session.website_data_manager() {
+            manager.set_favicons_enabled(true);
+        }
+        WebKitFactory {
+            session,
+            context,
+            filter: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// Replaces the content-blocker filter for pages created from now on.
+    pub fn set_filter(&self, filter: webkit6::UserContentFilter) {
+        self.filter.replace(Some(filter));
+    }
+
+    /// A page opened by `parent` (target=_blank, window.open): shares its process and
+    /// keeps the opener link, so login popups can talk back to the page.
+    pub fn create_related(&self, parent: &webkit6::WebView) -> webkit6::WebView {
+        let view = webkit6::WebView::builder().related_view(parent).build();
+        if let (Some(filter), Some(ucm)) = (self.filter.borrow().as_ref(), view.user_content_manager()) {
+            ucm.add_filter(filter);
+        }
+        view.set_hexpand(true);
+        view.set_vexpand(true);
+        view
+    }
+
+    /// Favicons of pages visited with this profile (also for tabs not loaded yet).
+    pub fn favicon_database(&self) -> Option<webkit6::FaviconDatabase> {
+        self.session.website_data_manager().and_then(|m| m.favicon_database())
+    }
+}
+
+impl ViewFactory for WebKitFactory {
+    type View = webkit6::WebView;
+
+    fn create(&self, url: &str) -> webkit6::WebView {
+        let view = webkit6::WebView::builder()
+            .network_session(&self.session)
+            .web_context(&self.context)
+            .build();
+        if let (Some(filter), Some(ucm)) = (self.filter.borrow().as_ref(), view.user_content_manager()) {
+            ucm.add_filter(filter);
+        }
+        view.set_hexpand(true);
+        view.set_vexpand(true);
+        view.load_uri(url);
+        view
+    }
+}
