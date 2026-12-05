@@ -19,7 +19,6 @@ use crate::engine::Engine;
 use crate::model::{FolderId, Sidebar, TabId};
 use crate::profile::{profile_paths, remove_profile_dirs};
 use crate::profiles::{AGENT_ID, BlockLevel, DEFAULT_ID, Profile, Profiles};
-use crate::sleep::{AwakeTab, SleepPolicy, tabs_to_sleep};
 use crate::store::Store;
 use crate::url_input::site_key;
 use crate::webkit_factory::WebKitFactory;
@@ -155,9 +154,11 @@ type Shared = Rc<Inner>;
 
 mod agent_ops;
 mod persist;
+mod tab_sleep;
 pub(crate) use agent_ops::agent_dispatch;
 use agent_ops::*;
 use persist::*;
+use tab_sleep::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum WindowKind {
@@ -452,6 +453,7 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
         // Opened before the lists were ready: no blocking in this window.
         None => {}
     }
+    watch_memory(&inner);
     let weak = Rc::downgrade(&inner);
     gtk::glib::timeout_add_seconds_local(SLEEP_CHECK_SECONDS, move || match weak.upgrade() {
         Some(inner) => {
@@ -1622,36 +1624,6 @@ fn apply_accent(inner: &Shared) {
     ));
 }
 
-/// Unloads the pages of idle tabs (see `SleepPolicy`); they reload when shown again.
-fn sleep_idle_tabs(inner: &Shared) {
-    let active = inner.sidebar.borrow().active();
-    // The agent's working tab keeps its page (typed values, refs) between calls.
-    let agent_tab = inner.agent_current.get();
-    let now = std::time::Instant::now();
-    let awake: Vec<AwakeTab> = {
-        let engine = inner.engine.borrow();
-        let last_used = inner.last_used.borrow();
-        engine
-            .ids()
-            .into_iter()
-            .map(|id| AwakeTab {
-                id,
-                last_used: last_used.get(&id).copied().unwrap_or(now),
-                playing_audio: engine
-                    .view(id)
-                    .is_some_and(webkit6::prelude::WebViewExt::is_playing_audio),
-            })
-            .collect()
-    };
-    for id in tabs_to_sleep(&SleepPolicy::default(), now, &awake, active)
-        .into_iter()
-        .filter(|id| Some(*id) != agent_tab)
-    {
-        drop_view(inner, id);
-        inner.last_used.borrow_mut().remove(&id);
-    }
-}
-
 /// The page is still the one shown for `id` in this window's current profile (a dropped
 /// view may emit late signals; tab ids repeat across profiles).
 fn owns(inner: &Shared, id: TabId, view: &webkit6::WebView) -> bool {
@@ -1816,6 +1788,7 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
         }
         if event == webkit6::LoadEvent::Finished {
             record_visit(&inner, v);
+            sleep_soon(&inner);
         }
         // Only the active tab's back/forward state is shown.
         if active_view(&inner).as_ref() == Some(v) {

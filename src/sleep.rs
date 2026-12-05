@@ -20,6 +20,41 @@ impl Default for SleepPolicy {
     }
 }
 
+/// System memory pressure, as the desktop reports it (GIO memory monitor).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressure {
+    None,
+    Low,
+    Critical,
+}
+
+/// Machines above this keep more tabs awake, for longer.
+const BIG_RAM_MB: u64 = 8 * 1024;
+
+/// The policy for this machine and moment. Under critical pressure only the protected
+/// tabs (active, audio) stay loaded.
+pub fn policy_for(total_ram_mb: u64, pressure: Pressure) -> SleepPolicy {
+    let (max_awake, idle_secs) = match pressure {
+        Pressure::Critical => (0, 0),
+        Pressure::Low => (2, 60),
+        Pressure::None if total_ram_mb > BIG_RAM_MB => (6, 10 * 60),
+        Pressure::None => (4, 5 * 60),
+    };
+    SleepPolicy {
+        idle_after: Duration::from_secs(idle_secs),
+        max_awake,
+    }
+}
+
+/// `MemTotal` from the text of /proc/meminfo, in MB.
+pub fn total_ram_mb(meminfo: &str) -> Option<u64> {
+    meminfo
+        .lines()
+        .find_map(|l| l.strip_prefix("MemTotal:"))
+        .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+        .map(|kb| kb / 1024)
+}
+
 /// A tab whose page is currently loaded.
 pub struct AwakeTab {
     pub id: TabId,
@@ -62,6 +97,37 @@ mod tests {
             last_used: now - Duration::from_secs(idle_secs),
             playing_audio: audio,
         }
+    }
+
+    #[test]
+    fn policy_scales_with_ram() {
+        let small = policy_for(7_680, Pressure::None);
+        assert_eq!((small.max_awake, small.idle_after), (4, Duration::from_secs(300)));
+        let big = policy_for(16_384, Pressure::None);
+        assert_eq!((big.max_awake, big.idle_after), (6, Duration::from_secs(600)));
+    }
+
+    #[test]
+    fn pressure_tightens_policy() {
+        let low = policy_for(16_384, Pressure::Low);
+        assert_eq!((low.max_awake, low.idle_after), (2, Duration::from_secs(60)));
+        let critical = policy_for(16_384, Pressure::Critical);
+        assert_eq!((critical.max_awake, critical.idle_after), (0, Duration::ZERO));
+    }
+
+    #[test]
+    fn pressure_never_sleeps_active_or_audio() {
+        let now = Instant::now();
+        let tabs = [awake(1, 0, false, now), awake(2, 0, true, now), awake(3, 0, false, now)];
+        let slept = tabs_to_sleep(&policy_for(8_000, Pressure::Critical), now, &tabs, Some(TabId(1)));
+        assert_eq!(slept, vec![TabId(3)]);
+    }
+
+    #[test]
+    fn total_ram_reads_meminfo() {
+        let meminfo = "MemTotal:        7864320 kB\nMemFree:          123456 kB\n";
+        assert_eq!(total_ram_mb(meminfo), Some(7680));
+        assert_eq!(total_ram_mb("garbage"), None);
     }
 
     #[test]
