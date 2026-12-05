@@ -18,7 +18,7 @@ check() { # message, pattern, files...
   hits=$(grep -nHE "$pat" "$@" || true)
   if [[ -n "$hits" ]]; then
     echo "slop: $msg" >&2
-    sed 's/^/  /' <<< "$hits" >&2
+    while IFS= read -r line; do printf '  %s\n' "$line"; done <<< "$hits" >&2
     fail=1
   fi
 }
