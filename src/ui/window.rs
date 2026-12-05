@@ -270,6 +270,8 @@ fn install_shortcuts(inner: &Shared) {
             Key::Right if alt => handle(&inner, SidebarAction::Forward),
             Key::r | Key::R if ctrl && !shift => reload_active(&inner),
             Key::F5 => reload_active(&inner),
+            Key::F12 => toggle_inspector(&inner),
+            Key::i | Key::I if ctrl && shift => toggle_inspector(&inner),
             Key::c | Key::C if ctrl && shift => copy_active_url(&inner),
             _ => return gtk::glib::Propagation::Proceed,
         }
@@ -660,6 +662,18 @@ fn ask_folder_name(inner: &Shared, id: FolderId, current: &str) {
             refresh(&inner);
         }
     });
+}
+
+/// Opens (or closes) the Web Inspector of the active page.
+fn toggle_inspector(inner: &Shared) {
+    let Some(inspector) = active_view(inner).and_then(|v| v.inspector()) else {
+        return;
+    };
+    if inspector.is_attached() || inspector.web_view().is_some_and(|w| w.is_visible()) {
+        inspector.close();
+    } else {
+        inspector.show();
+    }
 }
 
 fn reload_active(inner: &Shared) {

@@ -20,6 +20,14 @@ pub struct WebKitFactory {
     filter: std::cell::RefCell<Option<webkit6::UserContentFilter>>,
 }
 
+/// Web Inspector (elements, console, network, JS): F12 / Ctrl+Shift+I and
+/// "Inspecionar elemento" in the page's context menu.
+fn enable_dev_tools(view: &webkit6::WebView) {
+    if let Some(settings) = webkit6::prelude::WebViewExt::settings(view) {
+        settings.set_enable_developer_extras(true);
+    }
+}
+
 fn pressure(limit_mb: u32) -> webkit6::MemoryPressureSettings {
     let mut settings = webkit6::MemoryPressureSettings::new();
     settings.set_memory_limit(limit_mb);
@@ -61,6 +69,7 @@ impl WebKitFactory {
     /// keeps the opener link, so login popups can talk back to the page.
     pub fn create_related(&self, parent: &webkit6::WebView) -> webkit6::WebView {
         let view = webkit6::WebView::builder().related_view(parent).build();
+        enable_dev_tools(&view);
         if let (Some(filter), Some(ucm)) = (self.filter.borrow().as_ref(), view.user_content_manager()) {
             ucm.add_filter(filter);
         }
@@ -83,6 +92,7 @@ impl ViewFactory for WebKitFactory {
             .network_session(&self.session)
             .web_context(&self.context)
             .build();
+        enable_dev_tools(&view);
         if let (Some(filter), Some(ucm)) = (self.filter.borrow().as_ref(), view.user_content_manager()) {
             ucm.add_filter(filter);
         }
