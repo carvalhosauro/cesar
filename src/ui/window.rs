@@ -14,6 +14,7 @@ use super::squircle_bin::SquircleBin;
 use crate::engine::Engine;
 use crate::model::{FolderId, Sidebar, TabId};
 use crate::profile::profile_paths;
+use crate::sleep::{AwakeTab, SleepPolicy, tabs_to_sleep};
 use crate::store::Store;
 use crate::url_input::{SearchEngine, normalize_input};
 use crate::webkit_factory::WebKitFactory;
@@ -42,6 +43,8 @@ struct Inner {
     tab_cycle: RefCell<Option<(Vec<TabId>, usize)>>,
     /// The open right-click menu, parented to the sidebar.
     menu: RefCell<Option<gtk::PopoverMenu>>,
+    /// When each loaded tab was last shown (for putting idle tabs to sleep).
+    last_used: RefCell<std::collections::HashMap<TabId, std::time::Instant>>,
 }
 
 type Shared = Rc<Inner>;
@@ -117,6 +120,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             icons_requested: RefCell::new(std::collections::HashSet::new()),
             tab_cycle: RefCell::new(None),
             menu: RefCell::new(None),
+            last_used: RefCell::new(std::collections::HashMap::new()),
         }
     });
 
@@ -127,6 +131,14 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     window.set_content(Some(&inner.toasts));
     install_shortcuts(&inner);
     install_menu_actions(&inner);
+    let weak = Rc::downgrade(&inner);
+    gtk::glib::timeout_add_seconds_local(SLEEP_CHECK_SECONDS, move || match weak.upgrade() {
+        Some(inner) => {
+            sleep_idle_tabs(&inner);
+            gtk::glib::ControlFlow::Continue
+        }
+        None => gtk::glib::ControlFlow::Break,
+    });
     // The window owns this closure, and the closure owns the only strong reference to
     // `inner`: the app state lives exactly as long as the window. Every other callback
     // holds a weak reference.
@@ -193,14 +205,22 @@ fn install_shortcuts(inner: &Shared) {
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(inner);
     keys.connect_key_pressed(move |_, key, _, state| {
-        let ctrl = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
-        let step = match key {
-            gtk::gdk::Key::Tab if ctrl => 1,
-            gtk::gdk::Key::ISO_Left_Tab if ctrl => -1,
-            _ => return gtk::glib::Propagation::Proceed,
+        use gtk::gdk::{Key, ModifierType};
+        let Some(inner) = weak.upgrade() else {
+            return gtk::glib::Propagation::Proceed;
         };
-        if let Some(inner) = weak.upgrade() {
-            cycle_recent(&inner, step);
+        let ctrl = state.contains(ModifierType::CONTROL_MASK);
+        let alt = state.contains(ModifierType::ALT_MASK);
+        let shift = state.contains(ModifierType::SHIFT_MASK);
+        match key {
+            Key::Tab if ctrl => cycle_recent(&inner, 1),
+            Key::ISO_Left_Tab if ctrl => cycle_recent(&inner, -1),
+            Key::Left if alt => handle(&inner, SidebarAction::Back),
+            Key::Right if alt => handle(&inner, SidebarAction::Forward),
+            Key::r | Key::R if ctrl && !shift => reload_active(&inner),
+            Key::F5 => reload_active(&inner),
+            Key::c | Key::C if ctrl && shift => copy_active_url(&inner),
+            _ => return gtk::glib::Propagation::Proceed,
         }
         gtk::glib::Propagation::Stop
     });
@@ -525,6 +545,29 @@ fn install_menu_actions(inner: &Shared) {
     inner.window.insert_action_group("cesar", Some(&group));
 }
 
+fn reload_active(inner: &Shared) {
+    if let Some(view) = active_view(inner) {
+        view.reload();
+    }
+}
+
+fn copy_active_url(inner: &Shared) {
+    if let Some(url) = active_url(inner) {
+        inner.window.clipboard().set_text(&url);
+        toast_plain(inner, "Endereço copiado");
+    }
+}
+
+/// A toast without an undo button.
+fn toast_plain(inner: &Shared, text: &str) {
+    if let Some(old) = inner.current_toast.take() {
+        old.dismiss();
+    }
+    let t = adw::Toast::builder().title(text).timeout(TOAST_SECONDS).build();
+    inner.toasts.add_toast(t.clone());
+    inner.current_toast.replace(Some(t));
+}
+
 /// Ctrl+Tab / Ctrl+Shift+Tab: moves through tabs by most recent use while Ctrl is held.
 fn cycle_recent(inner: &Shared, step: isize) {
     let target = {
@@ -642,6 +685,31 @@ fn show_active(inner: &Shared) {
         connect_view(inner, id, &view);
     }
     inner.stack.set_visible_child(&view);
+    inner.last_used.borrow_mut().insert(id, std::time::Instant::now());
+    sleep_idle_tabs(inner);
+}
+
+/// Unloads the pages of idle tabs (see `SleepPolicy`); they reload when shown again.
+fn sleep_idle_tabs(inner: &Shared) {
+    let active = inner.sidebar.borrow().active();
+    let now = std::time::Instant::now();
+    let awake: Vec<AwakeTab> = {
+        let engine = inner.engine.borrow();
+        let last_used = inner.last_used.borrow();
+        engine
+            .ids()
+            .into_iter()
+            .map(|id| AwakeTab {
+                id,
+                last_used: last_used.get(&id).copied().unwrap_or(now),
+                playing_audio: engine.view(id).is_some_and(|v| v.is_playing_audio()),
+            })
+            .collect()
+    };
+    for id in tabs_to_sleep(&SleepPolicy::default(), now, &awake, active) {
+        drop_view(inner, id);
+        inner.last_used.borrow_mut().remove(&id);
+    }
 }
 
 fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
@@ -663,6 +731,17 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
                 request_render(&inner);
                 schedule_save(&inner);
             }
+        }
+    });
+    // A page process that crashed or passed its memory limit: drop the view; the tab
+    // reloads now if it is the active one, otherwise when it is shown again.
+    let weak = Rc::downgrade(inner);
+    view.connect_web_process_terminated(move |_, reason| {
+        if let Some(inner) = weak.upgrade() {
+            gtk::glib::g_warning!("cesar", "page process of tab {} terminated: {reason:?}", id.0);
+            drop_view(&inner, id);
+            inner.last_used.borrow_mut().remove(&id);
+            refresh(&inner);
         }
     });
     let weak = Rc::downgrade(inner);

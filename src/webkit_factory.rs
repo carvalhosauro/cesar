@@ -6,8 +6,24 @@ use webkit6::prelude::*;
 use crate::engine::ViewFactory;
 use crate::profile::ProfilePaths;
 
+/// Web (page) process memory limit; above the thresholds WebKit frees caches, and a
+/// process past the limit is terminated (the tab reloads when shown).
+const WEB_PROCESS_MEMORY_LIMIT_MB: u32 = 1536;
+const NETWORK_PROCESS_MEMORY_LIMIT_MB: u32 = 512;
+const CONSERVATIVE_THRESHOLD: f64 = 0.33;
+const STRICT_THRESHOLD: f64 = 0.5;
+
 pub struct WebKitFactory {
     session: webkit6::NetworkSession,
+    context: webkit6::WebContext,
+}
+
+fn pressure(limit_mb: u32) -> webkit6::MemoryPressureSettings {
+    let mut settings = webkit6::MemoryPressureSettings::new();
+    settings.set_memory_limit(limit_mb);
+    settings.set_conservative_threshold(CONSERVATIVE_THRESHOLD);
+    settings.set_strict_threshold(STRICT_THRESHOLD);
+    settings
 }
 
 impl WebKitFactory {
@@ -17,11 +33,17 @@ impl WebKitFactory {
                 gtk::glib::g_warning!("cesar", "cannot create {}: {e}", dir.display());
             }
         }
+        webkit6::NetworkSession::set_memory_pressure_settings(&mut pressure(NETWORK_PROCESS_MEMORY_LIMIT_MB));
         let session = webkit6::NetworkSession::new(paths.data.to_str(), paths.cache.to_str());
+        let context = webkit6::WebContext::builder()
+            .memory_pressure_settings(&pressure(WEB_PROCESS_MEMORY_LIMIT_MB))
+            .build();
+        // Smaller caches than the default browser model; no page cache for back/forward.
+        context.set_cache_model(webkit6::CacheModel::DocumentBrowser);
         if let Some(manager) = session.website_data_manager() {
             manager.set_favicons_enabled(true);
         }
-        WebKitFactory { session }
+        WebKitFactory { session, context }
     }
 
     /// Favicons of pages visited with this profile (also for tabs not loaded yet).
@@ -34,7 +56,10 @@ impl ViewFactory for WebKitFactory {
     type View = webkit6::WebView;
 
     fn create(&self, url: &str) -> webkit6::WebView {
-        let view = webkit6::WebView::builder().network_session(&self.session).build();
+        let view = webkit6::WebView::builder()
+            .network_session(&self.session)
+            .web_context(&self.context)
+            .build();
         view.set_hexpand(true);
         view.set_vexpand(true);
         view.load_uri(url);

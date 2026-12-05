@@ -9,6 +9,11 @@ WebKitGTK 2.54.2, GTK 4.20.4, libadwaita 1.8.8. Build `--release`.
 |---|---|---|---|
 | Cesar, sessão com 7 abas, só a ativa carregada (rust-lang.org) | 863 MB | 1155 MB | 4 |
 
+| Mesmo cenário, depois de: cache "document browser", limite de memória por processo (1536 MB web / 512 MB rede, limpeza a 33%/50%) e sono de abas | **263 MB** | — | 3 |
+
+Sono de abas: aba sem uso há 5 min dorme (página descarregada, recarrega ao voltar); no máximo 4 acordadas;
+a ativa e as que tocam áudio nunca dormem. Ainda falta medir o ganho com várias abas abertas.
+
 PSS = memória proporcional (bibliotecas compartilhadas divididas entre processos); RSS soma com duplicação.
 O valor inclui buffers de GPU mapeados pelo driver Mesa/Vulkan nos processos do WebKit.
 

@@ -58,3 +58,6 @@ pub fn tile_color(host: &str) -> gdk::RGBA {
     let (r, g, b) = PALETTE[(h as usize) % PALETTE.len()];
     gdk::RGBA::new(r, g, b, 1.0)
 }
+
+/// How often idle tabs are checked for sleeping.
+pub const SLEEP_CHECK_SECONDS: u32 = 30;

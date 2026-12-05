@@ -28,6 +28,11 @@ impl<F: ViewFactory> Engine<F> {
         self.views.entry(id).or_insert_with(|| factory.create(url)).clone()
     }
 
+    /// Tabs whose view (page) is loaded.
+    pub fn ids(&self) -> Vec<TabId> {
+        self.views.keys().copied().collect()
+    }
+
     pub fn view(&self, id: TabId) -> Option<&F::View> {
         self.views.get(&id)
     }
