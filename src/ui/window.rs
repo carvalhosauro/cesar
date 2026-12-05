@@ -86,6 +86,8 @@ struct Inner {
     kind: WindowKind,
     /// Agent window only: the "Claude está navegando" strip with Parar / questions.
     agent_bar: Option<AgentBar>,
+    /// Agent calls received so far (the newest keeps the sidebar's working mark).
+    agent_calls: Cell<u64>,
     /// Agent window only: recent requests per tab (`network` tool), each with a sequence
     /// number so the response can fill in its status later.
     net_log: RefCell<std::collections::HashMap<TabId, std::collections::VecDeque<(u64, serde_json::Value)>>>,
@@ -336,6 +338,7 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
         Inner {
             kind,
             agent_bar: agent_bar.clone(),
+            agent_calls: Cell::new(0),
             net_log: RefCell::new(std::collections::HashMap::new()),
             generation: Cell::new(0),
             profile_menu,
@@ -1916,6 +1919,7 @@ fn agent_tab(inner: &Shared, tab: Option<u64>) -> Result<TabId, String> {
 /// Runs one tool call from the agent socket; `done` gets exactly one reply.
 pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
     let inner = agent_window(app);
+    let done = working_until_done(&inner, done);
     if inner.agent_bar.as_ref().is_some_and(AgentBar::is_stopped) {
         done(Reply::Err("O usuário parou o agente no Cesar".into()));
         return;
@@ -2069,6 +2073,10 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
 /// Makes `id` the active tab of the agent window (so the user sees what the agent
 /// does) and returns its page, creating it if the tab was asleep.
 fn agent_view(inner: &Shared, id: TabId) -> Option<webkit6::WebView> {
+    if inner.sidebar_view.working() != Some(id) {
+        inner.sidebar_view.set_working(Some(id));
+        request_render(inner);
+    }
     if inner.sidebar.borrow().active() != Some(id) {
         inner.sidebar.borrow_mut().activate(id);
         refresh(inner);
@@ -2366,4 +2374,27 @@ fn screenshot(view: webkit6::WebView, done: Done) {
             })
         },
     );
+}
+
+/// How long the sidebar keeps showing the agent's working tab after a call ends.
+const AGENT_WORKING_LINGER_MS: u64 = 6000;
+
+/// Wraps `done` so the "working" mark on the sidebar fades out a moment after the last
+/// call ends (a newer call keeps it).
+fn working_until_done(inner: &Shared, done: Done) -> Done {
+    let call = inner.agent_calls.get() + 1;
+    inner.agent_calls.set(call);
+    let weak = Rc::downgrade(inner);
+    Box::new(move |reply| {
+        done(reply);
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(AGENT_WORKING_LINGER_MS), move || {
+            if let Some(inner) = weak.upgrade()
+                && inner.agent_calls.get() == call
+                && inner.sidebar_view.working().is_some()
+            {
+                inner.sidebar_view.set_working(None);
+                request_render(&inner);
+            }
+        });
+    })
 }

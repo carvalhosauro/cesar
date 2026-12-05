@@ -83,6 +83,8 @@ pub struct SidebarView {
     profile_arrow: gtk::Image,
     /// "Janela anônima · Nada é salvo no disco" (incognito, expanded only).
     incognito_notice: gtk::Label,
+    /// Agent window: the tab the agent is working on (pulsing purple dot, purple ring).
+    working: std::cell::Cell<Option<TabId>>,
     /// Tabs opened in the background and when: their rows animate in (see `ARRIVE_*`).
     /// Kept for the whole animation so a re-render mid-way resumes instead of cutting it.
     arriving: std::cell::RefCell<std::collections::HashMap<TabId, std::time::Instant>>,
@@ -285,6 +287,7 @@ impl SidebarView {
             profile_arrow,
             incognito_notice,
             arriving: std::cell::RefCell::new(std::collections::HashMap::new()),
+            working: std::cell::Cell::new(None),
         }
     }
 
@@ -401,6 +404,15 @@ impl SidebarView {
     pub fn set_accent(&self, color: gdk::RGBA) {
         self.accent.set(color);
         self.profile_dot.set_background(Some(color));
+    }
+
+    /// Marks the tab the agent is acting on (None clears it); takes effect on render.
+    pub fn set_working(&self, id: Option<TabId>) {
+        self.working.set(id);
+    }
+
+    pub fn working(&self) -> Option<TabId> {
+        self.working.get()
     }
 
     /// The next renders animate `id`'s row in (slide down, list grows, glow fades).
@@ -956,6 +968,19 @@ impl SidebarView {
             }
             content.append(&title);
         }
+        let working = self.working.get() == Some(id);
+        if working {
+            let dot = gtk::Box::builder()
+                .css_classes(["agent-working"])
+                .width_request(8)
+                .height_request(8)
+                .valign(gtk::Align::Center)
+                .halign(gtk::Align::Center)
+                .margin_end(if folded { 0 } else { 6 })
+                .tooltip_text("Claude está usando esta aba")
+                .build();
+            content.append(&dot);
+        }
         let open = gtk::Button::builder()
             .child(&content)
             .css_classes(["flat"])
@@ -986,6 +1011,9 @@ impl SidebarView {
         }
         let bin = hover_bin(ROW_RADIUS, if is_active { Some(selected_bg()) } else { None });
         bin.set_child(Some(&row));
+        if working {
+            bin.set_border(gdk::RGBA::parse(super::agent_bar::AGENT_PURPLE).ok().map(|c| (c, 1.0)));
+        }
         self.on_right_click(&bin, MenuTarget::Tab(id));
         // Middle click closes the tab, as in other browsers.
         let middle = gtk::GestureClick::builder().button(gdk::BUTTON_MIDDLE).build();
