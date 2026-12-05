@@ -80,6 +80,8 @@ pub struct SidebarView {
     profile_dot: SquircleBin,
     profile_name: gtk::Label,
     profile_arrow: gtk::Image,
+    /// "Janela anônima · Nada é salvo no disco" (incognito, expanded only).
+    incognito_notice: gtk::Label,
     /// While the fold animation runs, `render` must not reset the width.
     animating: std::cell::Cell<bool>,
 }
@@ -205,6 +207,15 @@ impl SidebarView {
         top.append(&nav_buttons);
         let handle = gtk::WindowHandle::builder().child(&top).build();
         root.append(&handle);
+        let incognito_notice = gtk::Label::builder()
+            .label("<b>Janela anônima</b>\nNada é salvo no disco")
+            .use_markup(true)
+            .xalign(0.0)
+            .visible(false)
+            .css_classes(["incognito-notice"])
+            .tooltip_text("Logins, histórico e abas somem ao fechar esta janela")
+            .build();
+        root.append(&incognito_notice);
 
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -268,6 +279,7 @@ impl SidebarView {
             profile_dot,
             profile_name,
             profile_arrow,
+            incognito_notice,
         }
     }
 
@@ -391,6 +403,15 @@ impl SidebarView {
         self.profile_button.set_tooltip_text(Some(&format!("Perfil: {name}")));
     }
 
+    /// Incognito window: purple sidebar, a notice at the top, no profile switcher.
+    pub fn set_incognito(&self) {
+        self.root.add_css_class("incognito");
+        if let Some(footer) = self.profile_button.parent() {
+            footer.set_visible(false);
+        }
+        self.incognito_notice.set_visible(!self.root.has_css_class("folded"));
+    }
+
     /// The footer button the profile menu (and form) grow from.
     pub fn profile_anchor(&self) -> gtk::Widget {
         self.profile_button.clone().upcast()
@@ -419,6 +440,8 @@ impl SidebarView {
         self.nav_buttons.set_visible(!folded);
         self.profile_name.set_visible(!folded);
         self.profile_arrow.set_visible(!folded);
+        self.incognito_notice
+            .set_visible(!folded && self.root.has_css_class("incognito"));
         // Folded, only the window controls stay in the top row; the spacer would add
         // box spacing and push the row past the 64 px sidebar.
         self.top_spacer.set_visible(!folded);

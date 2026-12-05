@@ -76,6 +76,7 @@ fn empty_page() -> gtk::Widget {
 }
 
 struct Inner {
+    kind: WindowKind,
     window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
     stack: gtk::Stack,
@@ -121,21 +122,36 @@ struct Inner {
 
 type Shared = Rc<Inner>;
 
-pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum WindowKind {
+    Normal,
+    /// Ephemeral session, no store: nothing reaches the disk.
+    Incognito,
+}
+
+/// CSS class carried by incognito windows (`main.rs` skips them when re-presenting).
+pub const INCOGNITO_CLASS: &str = "incognito";
+
+pub fn build_window(app: &adw::Application, kind: WindowKind) -> adw::ApplicationWindow {
+    let incognito = kind == WindowKind::Incognito;
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
     load_css();
 
     let profiles_path = profiles_file();
     let profiles = Profiles::load(&profiles_path);
     let profile = profiles.get(&profiles.last).unwrap_or(&profiles.list[0]).clone();
-    let _ = profiles.save(&profiles_path);
-    let (paths, store, restored) = open_profile(&profile.id);
-    let factory = WebKitFactory::new(&paths);
+    let (factory, store, restored) = if incognito {
+        (WebKitFactory::ephemeral(), None, Sidebar::new())
+    } else {
+        let _ = profiles.save(&profiles_path);
+        let (paths, store, restored) = open_profile(&profile.id);
+        (WebKitFactory::new(&paths), store, restored)
+    };
     factory.set_blocking(profile.block != BlockLevel::Off);
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Cesar")
+        .title(if incognito { "Cesar — anônima" } else { "Cesar" })
         .icon_name(WINDOW_ICON)
         .default_width(1280)
         .default_height(800)
@@ -143,6 +159,9 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     // Add, don't replace: the default window classes carry libadwaita's rounded
     // corners and content clipping.
     window.add_css_class("cesar");
+    if incognito {
+        window.add_css_class(INCOGNITO_CLASS);
+    }
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     stack.add_named(&empty_page(), Some(EMPTY_PAGE));
     // Thin load bar over the top of the page, shown only while the active page loads.
@@ -235,6 +254,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             }
         });
         Inner {
+            kind,
             profile_menu,
             profile_form,
             window: window.clone(),
@@ -275,7 +295,10 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     inner.toasts.set_child(Some(&root));
     window.set_content(Some(&inner.toasts));
     install_shortcuts(&inner);
-    if let Some(display) = gtk::gdk::Display::default() {
+    if incognito {
+        inner.sidebar_view.set_incognito();
+    } else if let Some(display) = gtk::gdk::Display::default() {
+        // Display-wide provider: only the normal window paints the profile colour.
         gtk::style_context_add_provider_for_display(
             &display,
             &inner.accent_css,
@@ -341,6 +364,16 @@ fn install_shortcuts(inner: &Shared) {
     bind("<Control>t", || SidebarAction::NewTab);
     bind("<Control>l", || SidebarAction::OpenAddress);
     bind("<Control>s", || SidebarAction::ToggleFold);
+    let weak = Rc::downgrade(inner);
+    controller.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("<Control><Shift>n"),
+        Some(gtk::CallbackAction::new(move |_, _| {
+            if let Some(inner) = weak.upgrade() {
+                open_incognito(&inner);
+            }
+            gtk::glib::Propagation::Stop
+        })),
+    ));
     // Actions that need the active tab are resolved in `handle_active`.
     for (accel, which) in [
         ("<Control>w", ActiveOp::Close),
@@ -1253,8 +1286,14 @@ fn profile_pick(inner: &Shared, pick: ProfilePick) {
                     .open_edit(&p, can_delete, &inner.sidebar_view.profile_anchor());
             }
         }
-        // Incognito window (Task 6).
-        ProfilePick::Incognito => toast_plain(inner, "Em breve"),
+        ProfilePick::Incognito => open_incognito(inner),
+    }
+}
+
+/// A new incognito window each time (never reused).
+fn open_incognito(inner: &Shared) {
+    if let Some(app) = inner.window.application().and_downcast::<adw::Application>() {
+        build_window(&app, WindowKind::Incognito).present();
     }
 }
 
@@ -1327,6 +1366,9 @@ fn form_done(inner: &Shared, result: FormResult) {
 /// Paints the profile colour on the sidebar accents and the load bar.
 
 fn apply_accent(inner: &Shared) {
+    if inner.kind == WindowKind::Incognito {
+        return;
+    }
     inner.sidebar_view.set_profile_name(&inner.profile.borrow().name);
     let color = inner.profile.borrow().color.clone();
     if let Ok(rgba) = gtk::gdk::RGBA::parse(&color) {
