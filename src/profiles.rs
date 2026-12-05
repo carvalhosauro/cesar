@@ -69,6 +69,15 @@ pub fn slug(name: &str) -> String {
     if trimmed.is_empty() { "perfil".into() } else { trimmed }
 }
 
+/// `[a-z0-9-]{1,32}` — the same rule `profile_paths` enforces.
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID_LEN
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 impl Profiles {
     pub fn default_set() -> Profiles {
         Profiles {
@@ -92,6 +101,7 @@ impl Profiles {
             Ok(bytes) => String::from_utf8(bytes)
                 .ok()
                 .and_then(|text| serde_json::from_str::<Profiles>(&text).ok())
+                .map(Profiles::sanitized)
                 .filter(|p| !p.list.is_empty()),
         };
         parsed.unwrap_or_else(|| {
@@ -113,6 +123,19 @@ impl Profiles {
         std::fs::rename(&tmp, path)
     }
 
+    /// Drops entries whose id is not a safe directory name or repeats an earlier one
+    /// (a hand-edited file), and points `last` at a profile that exists.
+    fn sanitized(mut self) -> Profiles {
+        let mut seen = std::collections::HashSet::new();
+        self.list.retain(|p| valid_id(&p.id) && seen.insert(p.id.clone()));
+        if self.get(&self.last).is_none()
+            && let Some(first) = self.list.first()
+        {
+            self.last = first.id.clone();
+        }
+        self
+    }
+
     pub fn get(&self, id: &str) -> Option<&Profile> {
         self.list.iter().find(|p| p.id == id)
     }
@@ -128,7 +151,8 @@ impl Profiles {
         let mut n = 2;
         while self.get(&id).is_some() {
             let suffix = format!("-{n}");
-            id = format!("{}{}", &base[..base.len().min(MAX_ID_LEN - suffix.len())], suffix);
+            let head = base[..base.len().min(MAX_ID_LEN - suffix.len())].trim_end_matches('-');
+            id = format!("{head}{suffix}");
             n += 1;
         }
         self.list.push(Profile {
@@ -204,6 +228,45 @@ mod tests {
             std::fs::read(dir.path().join("profiles.json.bak")).unwrap(),
             [0xff, 0xfe, 0x00, 0x7b]
         );
+    }
+
+    #[test]
+    fn invalid_and_duplicate_ids_are_dropped_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let entry = |id: &str| format!(r##"{{"id":"{id}","name":"{id}","color":"#0A84FF","engine":"Google","block":"Off"}}"##);
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"list":[{},{},{},{}],"last":"../x"}}"#,
+                entry("../x"),
+                entry("trabalho"),
+                entry("trabalho"),
+                entry("Maiusculo")
+            ),
+        )
+        .unwrap();
+        let p = Profiles::load(&path);
+        let ids: Vec<&str> = p.list.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["trabalho"]);
+        assert_eq!(p.last, "trabalho");
+    }
+
+    #[test]
+    fn slug_handles_other_alphabets_and_decomposed_input() {
+        assert_eq!(slug("Łódź"), "lodz");
+        assert_eq!(slug("A\u{301}gil"), "agil");
+        assert_eq!(slug("Straße"), "strasse");
+    }
+
+    #[test]
+    fn truncated_duplicate_id_has_no_double_dash() {
+        let mut p = Profiles::default_set();
+        let name = format!("{} bbbb", "a".repeat(29));
+        p.create(&name, "#30D158", SearchEngine::DuckDuckGo, BlockLevel::Standard).unwrap();
+        let second = p.create(&name, "#30D158", SearchEngine::DuckDuckGo, BlockLevel::Standard).unwrap();
+        assert!(!second.contains("--"), "{second}");
+        assert!(second.len() <= 32);
     }
 
     #[test]
