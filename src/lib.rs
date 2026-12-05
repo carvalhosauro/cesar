@@ -1,9 +1,13 @@
 pub mod adblock;
+pub mod commands;
 pub mod engine;
 pub mod model;
 pub mod profile;
+pub mod search;
 pub mod sleep;
 pub mod store;
+pub mod text;
 pub mod ui;
 pub mod url_input;
 pub mod webkit_factory;
+pub mod zoom;

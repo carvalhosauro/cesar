@@ -163,6 +163,10 @@ impl SquircleBin {
         self.queue_draw();
     }
 
+    pub fn border(&self) -> Option<(gdk::RGBA, f32)> {
+        *self.imp().border.borrow()
+    }
+
     pub fn set_border(&self, border: Option<(gdk::RGBA, f32)>) {
         self.imp().border.replace(border);
         self.queue_draw();

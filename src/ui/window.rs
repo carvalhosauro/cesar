@@ -7,8 +7,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use webkit6::prelude::*;
 
-use super::address_dialog::ask_address;
+use super::history_panel::HistoryPanel;
 use super::metrics::*;
+use super::palette::{Palette, PaletteItem, PaletteMode, PalettePick};
 use super::sidebar_view::{Icons, MenuTarget, NavState, SidebarAction, SidebarView};
 use super::squircle_bin::SquircleBin;
 use crate::engine::Engine;
@@ -16,12 +17,13 @@ use crate::model::{FolderId, Sidebar, TabId};
 use crate::profile::profile_paths;
 use crate::sleep::{AwakeTab, SleepPolicy, tabs_to_sleep};
 use crate::store::Store;
-use crate::url_input::{SearchEngine, normalize_input, site_key};
+use crate::url_input::{SearchEngine, site_key};
 use crate::webkit_factory::WebKitFactory;
 
 const DEFAULT_PROFILE: &str = "pessoal";
 const EMPTY_PAGE: &str = "empty";
 const MIDDLE_BUTTON: u32 = 2;
+const HISTORY_PANEL_LIMIT: usize = 500;
 /// Icon name of the app (menu, panel launcher; hicolor `app.cesar.Cesar.png`).
 pub const APP_ICON: &str = "app.cesar.Cesar";
 /// Icon the window itself reports (Alt+Tab switcher); hicolor `app.cesar.Cesar.Window.png`.
@@ -67,6 +69,8 @@ struct Inner {
     save_source: RefCell<Option<gtk::glib::SourceId>>,
     /// The toast on screen; replaced (dismissed) when a newer undoable action happens.
     current_toast: RefCell<Option<adw::Toast>>,
+    /// The zoom toast while it is on screen: further zoom steps update its text in place.
+    zoom_toast: RefCell<Option<adw::Toast>>,
     /// A sidebar redraw is already queued for the next idle.
     render_pending: Cell<bool>,
     /// Favicons by tab, and tabs whose favicon was already asked from the database.
@@ -76,6 +80,9 @@ struct Inner {
     icon_sites: RefCell<std::collections::HashMap<TabId, Option<String>>>,
     /// Ctrl+Tab in progress: the recent-order snapshot and the position reached.
     tab_cycle: RefCell<Option<(Vec<TabId>, usize)>>,
+    /// Spotlight-style search and command palette.
+    palette: Palette,
+    history_panel: HistoryPanel,
     /// The open right-click menu, parented to the sidebar.
     menu: RefCell<Option<gtk::PopoverMenu>>,
     /// When each loaded tab was last shown (for putting idle tabs to sleep).
@@ -123,6 +130,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         .build();
     let page_area = gtk::Overlay::builder().child(&stack).build();
     page_area.add_overlay(&load_bar);
+    let page_area_ref = page_area.clone();
     let frame = SquircleBin::new(CONTENT_RADIUS);
     frame.set_child(Some(&page_area));
     frame.set_background(Some(gtk::gdk::RGBA::new(0.086, 0.086, 0.094, 1.0)));
@@ -133,6 +141,51 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     frame.set_hexpand(true);
 
     let inner: Shared = Rc::new_cyclic(|weak: &std::rc::Weak<Inner>| {
+        let provide = weak.clone();
+        let pick = weak.clone();
+        let palette = Palette::new(
+            move |mode, query| {
+                provide
+                    .upgrade()
+                    .map_or_else(Vec::new, |i| palette_items(&i, mode, query))
+            },
+            move |mode, choice| {
+                if let Some(i) = pick.upgrade() {
+                    on_palette_pick(&i, mode, choice);
+                }
+            },
+        );
+        let (hp, ho, hc) = (weak.clone(), weak.clone(), weak.clone());
+        let history_panel = HistoryPanel::new(
+            move |query| {
+                hp.upgrade()
+                    .and_then(|i| {
+                        let store = i.store.borrow();
+                        let st = store.as_ref()?;
+                        if query.is_empty() {
+                            st.recent_history(HISTORY_PANEL_LIMIT).ok()
+                        } else {
+                            st.search_history(query, HISTORY_PANEL_LIMIT).ok()
+                        }
+                    })
+                    .unwrap_or_default()
+            },
+            move |url| {
+                if let Some(i) = ho.upgrade() {
+                    i.sidebar.borrow_mut().new_tab(&url);
+                    i.history_panel.hide();
+                    refresh(&i);
+                }
+            },
+            move |since| {
+                if let Some(i) = hc.upgrade() {
+                    if let Some(store) = i.store.borrow_mut().as_mut() {
+                        let _ = store.clear_history(since);
+                    }
+                    toast_plain(&i, "Histórico apagado");
+                }
+            },
+        );
         let weak = weak.clone();
         let sidebar_view = SidebarView::new(move |action| {
             if let Some(inner) = weak.upgrade() {
@@ -157,12 +210,15 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             store: RefCell::new(store),
             save_source: RefCell::new(None),
             current_toast: RefCell::new(None),
+            zoom_toast: RefCell::new(None),
             render_pending: Cell::new(false),
             icons: RefCell::new(Icons::new()),
             icons_requested: RefCell::new(std::collections::HashSet::new()),
             icon_sites: RefCell::new(std::collections::HashMap::new()),
             tab_cycle: RefCell::new(None),
             menu: RefCell::new(None),
+            palette,
+            history_panel,
             last_used: RefCell::new(std::collections::HashMap::new()),
         }
     });
@@ -170,7 +226,10 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     let layout = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).build();
     layout.append(inner.sidebar_view.widget());
     layout.append(&frame);
-    inner.toasts.set_child(Some(&layout));
+    page_area_ref.add_overlay(inner.history_panel.widget());
+    let root = gtk::Overlay::builder().child(&layout).build();
+    root.add_overlay(inner.palette.widget());
+    inner.toasts.set_child(Some(&root));
     window.set_content(Some(&inner.toasts));
     install_shortcuts(&inner);
     install_menu_actions(&inner);
@@ -270,11 +329,72 @@ fn install_shortcuts(inner: &Shared) {
             Key::Right if alt => handle(&inner, SidebarAction::Forward),
             Key::r | Key::R if ctrl && !shift => reload_active(&inner),
             Key::F5 => reload_active(&inner),
+            Key::F12 => toggle_inspector(&inner),
+            Key::equal | Key::plus | Key::KP_Add if ctrl => zoom_active(&inner, 1),
+            Key::minus | Key::KP_Subtract if ctrl => zoom_active(&inner, -1),
+            Key::_0 | Key::KP_0 if ctrl => zoom_active(&inner, 0),
+            Key::i | Key::I if ctrl && shift => toggle_inspector(&inner),
             Key::c | Key::C if ctrl && shift => copy_active_url(&inner),
             _ => return gtk::glib::Propagation::Proceed,
         }
         gtk::glib::Propagation::Stop
     });
+    inner.window.add_controller(keys);
+
+    // Ctrl+K and Ctrl+Y run in the bubble phase: web apps that use them (Slack/GitHub
+    // quick switcher, Docs redo) get them first; otherwise they reach Cesar.
+    let late = gtk::EventControllerKey::new();
+    late.set_propagation_phase(gtk::PropagationPhase::Bubble);
+    let weak = Rc::downgrade(inner);
+    late.connect_key_pressed(move |_, key, _, state| {
+        use gtk::gdk::{Key, ModifierType};
+        let Some(inner) = weak.upgrade() else {
+            return gtk::glib::Propagation::Proceed;
+        };
+        if !state.contains(ModifierType::CONTROL_MASK) {
+            return gtk::glib::Propagation::Proceed;
+        }
+        match key {
+            Key::k | Key::K => {
+                let from = inner.sidebar_view.address_anchor();
+                inner.palette.open(PaletteMode::Commands, "", from.as_ref());
+            }
+            Key::y | Key::Y => toggle_history(&inner),
+            _ => return gtk::glib::Propagation::Proceed,
+        }
+        gtk::glib::Propagation::Stop
+    });
+    inner.window.add_controller(late);
+
+    // Ctrl+scroll zooms the page (caught before the page scrolls).
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(inner);
+    // Touchpads send many small deltas: one zoom step per full wheel notch (|Δ| ≥ 1).
+    let pending = Cell::new(0.0f64);
+    scroll.connect_scroll(move |c, _, dy| {
+        if !c.current_event_state().contains(gtk::gdk::ModifierType::CONTROL_MASK) || dy == 0.0 {
+            return gtk::glib::Propagation::Proceed;
+        }
+        let total = pending.get() + dy;
+        let step = if total <= -1.0 {
+            1
+        } else if total >= 1.0 {
+            -1
+        } else {
+            0
+        };
+        pending.set(if step == 0 { total } else { 0.0 });
+        if step != 0
+            && let Some(inner) = weak.upgrade()
+        {
+            zoom_active(&inner, step);
+        }
+        gtk::glib::Propagation::Stop
+    });
+    inner.window.add_controller(scroll);
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(inner);
     keys.connect_key_released(move |_, key, _, _| {
         if matches!(key, gtk::gdk::Key::Control_L | gtk::gdk::Key::Control_R)
@@ -372,38 +492,14 @@ fn handle(inner: &Shared, action: SidebarAction) {
             }
         }
         SidebarAction::NewTab => {
-            let weak = Rc::downgrade(inner);
-            ask_address(&inner.window, "", move |text| {
-                let Some(inner) = weak.upgrade() else { return };
-                if let Some(url) = normalize_input(&text, SearchEngine::DuckDuckGo) {
-                    inner.sidebar.borrow_mut().new_tab(&url);
-                    refresh(&inner);
-                }
-            });
+            let from = inner.sidebar_view.new_tab_anchor();
+            inner.palette.open(PaletteMode::NewTab, "", from.as_ref());
             return;
         }
         SidebarAction::OpenAddress => {
             let current = active_url(inner).unwrap_or_default();
-            let weak = Rc::downgrade(inner);
-            ask_address(&inner.window, &current, move |text| {
-                let Some(inner) = weak.upgrade() else { return };
-                let Some(url) = normalize_input(&text, SearchEngine::DuckDuckGo) else {
-                    return;
-                };
-                let active = inner.sidebar.borrow().active();
-                match active {
-                    Some(id) => {
-                        inner.sidebar.borrow_mut().set_url(id, &url);
-                        if let Some(view) = active_view(&inner) {
-                            view.load_uri(&url);
-                        }
-                    }
-                    None => {
-                        inner.sidebar.borrow_mut().new_tab(&url);
-                    }
-                }
-                refresh(&inner);
-            });
+            let from = inner.sidebar_view.address_anchor();
+            inner.palette.open(PaletteMode::EditCurrent, &current, from.as_ref());
             return;
         }
         SidebarAction::Back => {
@@ -414,6 +510,11 @@ fn handle(inner: &Shared, action: SidebarAction) {
         SidebarAction::Forward => {
             if let Some(v) = active_view(inner) {
                 v.go_forward();
+            }
+        }
+        SidebarAction::Move(id, place) => {
+            if inner.sidebar.borrow_mut().move_tab(id, place) {
+                toast(inner, "Aba movida");
             }
         }
         SidebarAction::ContextMenu(target, x, y) => {
@@ -662,6 +763,189 @@ fn ask_folder_name(inner: &Shared, id: FolderId, current: &str) {
     });
 }
 
+/// Rows for the palette: commands, or the ranked search (address/web, tabs, history).
+fn palette_items(inner: &Shared, mode: PaletteMode, query: &str) -> Vec<PaletteItem> {
+    if mode == PaletteMode::Commands {
+        return crate::commands::filter(query)
+            .into_iter()
+            .map(|c| PaletteItem {
+                title: c.label.to_string(),
+                detail: c.shortcut.to_string(),
+                section: None,
+                icon: None,
+                pick: PalettePick::Command(c.id),
+            })
+            .collect();
+    }
+    let s = inner.sidebar.borrow();
+    let recent = s.recent_order();
+    let titles: Vec<(TabId, String, String)> = recent
+        .iter()
+        .filter_map(|&id| s.tab(id).map(|t| (id, t.display_title(), t.url.clone())))
+        .collect();
+    let hits: Vec<crate::search::TabHit> = titles
+        .iter()
+        .map(|(id, t, u)| crate::search::TabHit {
+            id: *id,
+            title: t,
+            url: u,
+        })
+        .collect();
+    let history = if query.trim().is_empty() {
+        Vec::new()
+    } else {
+        inner
+            .store
+            .borrow()
+            .as_ref()
+            .and_then(|st| st.search_history(query.trim(), 20).ok())
+            .unwrap_or_default()
+    };
+    let icons = inner.icons.borrow();
+    let mut last_section: Option<&'static str> = None;
+    crate::search::rank(query, &hits, &history, SearchEngine::DuckDuckGo)
+        .into_iter()
+        .map(|row| {
+            let (title, detail, section, icon, pick) = match row {
+                crate::search::SearchRow::Open(url) => {
+                    (format!("Abrir {url}"), String::new(), None, None, PalettePick::Url(url))
+                }
+                crate::search::SearchRow::Web { query, url } => (
+                    format!("Pesquisar “{query}”"),
+                    "DuckDuckGo".to_string(),
+                    None,
+                    None,
+                    PalettePick::Url(url),
+                ),
+                crate::search::SearchRow::Tab(id) => {
+                    let (t, u) = titles
+                        .iter()
+                        .find(|(i, _, _)| *i == id)
+                        .map(|(_, t, u)| (t.clone(), u.clone()))
+                        .unwrap_or_default();
+                    (
+                        t,
+                        host_of_url(&u),
+                        Some("Abas abertas"),
+                        icons.get(&id).cloned(),
+                        PalettePick::Tab(id),
+                    )
+                }
+                crate::search::SearchRow::History { url, title } => {
+                    let t = if title.trim().is_empty() { url.clone() } else { title };
+                    (t, host_of_url(&url), Some("Histórico"), None, PalettePick::Url(url))
+                }
+            };
+            let section = match section {
+                Some(sec) if last_section != Some(sec) => {
+                    last_section = Some(sec);
+                    Some(sec)
+                }
+                _ => None,
+            };
+            PaletteItem {
+                title,
+                detail,
+                section,
+                icon,
+                pick,
+            }
+        })
+        .collect()
+}
+
+fn host_of_url(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn on_palette_pick(inner: &Shared, mode: PaletteMode, pick: PalettePick) {
+    match pick {
+        PalettePick::Tab(id) => handle(inner, SidebarAction::Activate(id)),
+        PalettePick::Url(url) => {
+            let active = inner.sidebar.borrow().active();
+            match (mode, active) {
+                (PaletteMode::EditCurrent, Some(id)) => {
+                    inner.sidebar.borrow_mut().set_url(id, &url);
+                    if let Some(view) = active_view(inner) {
+                        view.load_uri(&url);
+                    }
+                }
+                _ => {
+                    inner.sidebar.borrow_mut().new_tab(&url);
+                }
+            }
+            refresh(inner);
+        }
+        PalettePick::Command(c) => run_command(inner, c),
+    }
+    // A pick that shows a page gives that page the keyboard.
+    if let Some(view) = active_view(inner) {
+        view.grab_focus();
+    }
+}
+
+fn run_command(inner: &Shared, command: crate::commands::CommandId) {
+    use crate::commands::CommandId as C;
+    match command {
+        C::NewTab => handle(inner, SidebarAction::NewTab),
+        C::EditAddress => handle(inner, SidebarAction::OpenAddress),
+        C::ToggleFold => handle(inner, SidebarAction::ToggleFold),
+        C::ReopenClosed => handle_active(inner, ActiveOp::Undo),
+        C::ClearLoose => handle(inner, SidebarAction::ClearLoose),
+        C::History => toggle_history(inner),
+        C::ZoomIn => zoom_active(inner, 1),
+        C::ZoomOut => zoom_active(inner, -1),
+        C::ZoomReset => zoom_active(inner, 0),
+        C::Reload => reload_active(inner),
+        C::CopyUrl => copy_active_url(inner),
+        C::Inspector => toggle_inspector(inner),
+        C::PinToggle => handle_active(inner, ActiveOp::TogglePin),
+        C::CloseTab => handle_active(inner, ActiveOp::Close),
+    }
+}
+
+/// Zoom in (`dir > 0`), out (`dir < 0`) or back to 100% (`0`) for the active page,
+/// remembered for its site.
+fn zoom_active(inner: &Shared, dir: i32) {
+    let Some(view) = active_view(inner) else { return };
+    let level = if dir == 0 {
+        1.0
+    } else {
+        crate::zoom::step(view.zoom_level(), dir)
+    };
+    view.set_zoom_level(level);
+    if let Some(site) = view.uri().and_then(|u| site_key(&u))
+        && let Some(store) = inner.store.borrow_mut().as_mut()
+    {
+        let _ = store.set_zoom(&site, level);
+    }
+    show_zoom_toast(inner, level);
+}
+
+/// History panel (Ctrl+Y).
+fn toggle_history(inner: &Shared) {
+    if inner.history_panel.is_open() {
+        inner.history_panel.hide();
+    } else {
+        inner.history_panel.show();
+    }
+}
+
+/// Opens (or closes) the Web Inspector of the active page.
+fn toggle_inspector(inner: &Shared) {
+    let Some(inspector) = active_view(inner).and_then(|v| v.inspector()) else {
+        return;
+    };
+    if inspector.is_attached() || inspector.web_view().is_some_and(|w| w.is_visible()) {
+        inspector.close();
+    } else {
+        inspector.show();
+    }
+}
+
 fn reload_active(inner: &Shared) {
     if let Some(view) = active_view(inner) {
         view.reload();
@@ -673,6 +957,28 @@ fn copy_active_url(inner: &Shared) {
         inner.window.clipboard().set_text(&url);
         toast_plain(inner, "Endereço copiado");
     }
+}
+
+/// "Zoom N%": updates the visible zoom toast in place instead of stacking a new one.
+fn show_zoom_toast(inner: &Shared, level: f64) {
+    let text = format!("Zoom {}%", crate::zoom::percent(level));
+    if let Some(t) = inner.zoom_toast.borrow().as_ref() {
+        t.set_title(&text);
+        return;
+    }
+    if let Some(old) = inner.current_toast.take() {
+        old.dismiss();
+    }
+    let t = adw::Toast::builder().title(&text).timeout(TOAST_SECONDS).build();
+    let weak = Rc::downgrade(inner);
+    t.connect_dismissed(move |_| {
+        if let Some(inner) = weak.upgrade() {
+            inner.zoom_toast.replace(None);
+        }
+    });
+    inner.toasts.add_toast(t.clone());
+    inner.current_toast.replace(Some(t.clone()));
+    inner.zoom_toast.replace(Some(t));
 }
 
 /// A toast without an undo button.
@@ -801,6 +1107,7 @@ fn show_active(inner: &Shared) {
     if fresh {
         inner.stack.add_named(&view, Some(&format!("tab-{}", id.0)));
         connect_view(inner, id, &view);
+        apply_site_zoom(inner, &view, &url);
     }
     inner.stack.set_visible_child(&view);
     update_load_bar(inner);
@@ -860,6 +1167,9 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
             let changed = v.uri().is_some_and(|uri| inner.sidebar.borrow_mut().set_url(id, &uri));
             if changed {
                 forget_icon_if_site_changed(&inner, id, v.uri().and_then(|u| site_key(&u)));
+                if let Some(uri) = v.uri() {
+                    apply_site_zoom(&inner, v, &uri);
+                }
             }
             if changed {
                 request_render(&inner);
@@ -954,14 +1264,49 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
         }
     });
     let weak = Rc::downgrade(inner);
-    view.connect_load_changed(move |v, _| {
+    view.connect_load_changed(move |v, event| {
+        let Some(inner) = weak.upgrade() else { return };
+        if event == webkit6::LoadEvent::Finished {
+            record_visit(&inner, v);
+        }
         // Only the active tab's back/forward state is shown.
-        if let Some(inner) = weak.upgrade()
-            && active_view(&inner).as_ref() == Some(v)
-        {
+        if active_view(&inner).as_ref() == Some(v) {
             request_render(&inner);
         }
     });
+}
+
+/// Adds the page to the profile's history (http/https only).
+fn record_visit(inner: &Shared, view: &webkit6::WebView) {
+    let Some(uri) = view.uri() else { return };
+    if !(uri.starts_with("http://") || uri.starts_with("https://")) {
+        return;
+    }
+    let title = view.title().map(|t| t.to_string()).unwrap_or_default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    if let Some(store) = inner.store.borrow_mut().as_mut()
+        && let Err(e) = store.add_visit(&uri, &title, now)
+    {
+        gtk::glib::g_warning!("cesar", "cannot record visit: {e:?}");
+    }
+}
+
+/// Applies the zoom saved for the page's site (100% when none).
+fn apply_site_zoom(inner: &Shared, view: &webkit6::WebView, url: &str) {
+    let level = site_key(url)
+        .and_then(|site| {
+            inner
+                .store
+                .borrow()
+                .as_ref()
+                .and_then(|st| st.zoom_for(&site).ok().flatten())
+        })
+        .unwrap_or(1.0);
+    if (view.zoom_level() - level).abs() > 1e-9 {
+        view.set_zoom_level(level);
+    }
 }
 
 /// Folds or unfolds the sidebar with a width animation. Expanded content is shown while
