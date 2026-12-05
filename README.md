@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="resources/logo/cesar-logo-160.png" width="120" alt="Cesar">
+  <img src="resources/logo/cesar-logo.svg" width="120" alt="Cesar">
 </p>
 
 # Cesar

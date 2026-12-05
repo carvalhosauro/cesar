@@ -10,8 +10,9 @@ cargo build --release --manifest-path "$ROOT/Cargo.toml"
 
 for dir in "$ROOT"/resources/icons/hicolor/*/apps; do
   size="$(basename "$(dirname "$dir")")"
-  install -Dm644 "$dir/app.cesar.Cesar.png" "$DATA/icons/hicolor/$size/apps/app.cesar.Cesar.png"
-  install -Dm644 "$dir/app.cesar.Cesar.Window.png" "$DATA/icons/hicolor/$size/apps/app.cesar.Cesar.Window.png"
+  for icon in "$dir"/app.cesar.Cesar*.png "$dir"/app.cesar.Cesar*.svg; do
+    [ -e "$icon" ] && install -Dm644 "$icon" "$DATA/icons/hicolor/$size/apps/$(basename "$icon")"
+  done
 done
 
 install -Dm644 "$ROOT/data/app.cesar.Cesar.desktop" "$DATA/applications/app.cesar.Cesar.desktop"
