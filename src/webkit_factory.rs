@@ -75,6 +75,11 @@ impl WebKitFactory {
         self.blocking.set(on);
     }
 
+    /// The network session (downloads, website data) of these pages.
+    pub fn session(&self) -> &webkit6::NetworkSession {
+        &self.session
+    }
+
     pub fn blocking(&self) -> bool {
         self.blocking.get()
     }

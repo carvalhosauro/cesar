@@ -370,6 +370,7 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
         inner.sidebar_view.set_incognito();
     } else if agent {
         inner.sidebar_view.hide_profile_switcher();
+        guard_agent_downloads(&inner);
         AGENT_WINDOW.with(|w| w.replace(Rc::downgrade(&inner)));
     } else if let Some(display) = gtk::gdk::Display::default() {
         // Display-wide provider: only the normal window paints the profile colour.
@@ -1959,6 +1960,63 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
             }
             wait_load(&inner, id, done);
         }
+        Call::ReadPage { tab, interactive_only } => with_page(&inner, tab, done, move |_, view, done| {
+            page_call(&view, &format!("__cesar.snapshot({interactive_only})"), move |r| {
+                done(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())))
+            })
+        }),
+        Call::GetText { tab } => with_page(&inner, tab, done, |_, view, done| {
+            page_call(&view, "__cesar.text()", move |r| {
+                done(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())))
+            })
+        }),
+        Call::Screenshot { tab } => with_page(&inner, tab, done, |_, view, done| {
+            view.snapshot(
+                webkit6::SnapshotRegion::Visible,
+                webkit6::SnapshotOptions::NONE,
+                None::<&gtk::gio::Cancellable>,
+                move |r| {
+                    done(match r {
+                        Ok(texture) => Reply::Ok(vec![Content::Image {
+                            png_base64: crate::agent::base64::encode(&texture.save_to_png_bytes()),
+                        }]),
+                        Err(e) => Reply::Err(format!("screenshot falhou: {e}")),
+                    })
+                },
+            )
+        }),
+        Call::Click { tab, r#ref } => with_page(&inner, tab, done, move |inner, view, done| {
+            act(
+                inner,
+                view,
+                done,
+                move |force| format!("__cesar.click({ref}, {force})", ref = r#ref),
+            )
+        }),
+        Call::Type {
+            tab,
+            r#ref,
+            text,
+            submit,
+        } => with_page(&inner, tab, done, move |inner, view, done| {
+            let text = serde_json::to_string(&text).expect("string");
+            act(
+                inner,
+                view,
+                done,
+                move |force| format!("__cesar.type({ref}, {text}, {submit}, {force})", ref = r#ref),
+            )
+        }),
+        Call::PressKey { tab, key } => with_page(&inner, tab, done, move |inner, view, done| {
+            let key = serde_json::to_string(&key).expect("string");
+            act(inner, view, done, move |force| format!("__cesar.key({key}, {force})"))
+        }),
+        Call::Scroll { tab, r#ref, dy } => with_page(&inner, tab, done, move |_, view, done| {
+            let r = r#ref.map_or("null".to_string(), |n| n.to_string());
+            page_call(&view, &format!("__cesar.scroll({r}, {dy})"), move |r| {
+                done(r.map_or_else(Reply::Err, |v| text_reply(v.to_string())))
+            })
+        }),
         other => {
             done(Reply::Err(format!("ainda não implementado: {other:?}")));
         }
@@ -2030,4 +2088,150 @@ fn wait_load(inner: &Shared, id: TabId, done: Done) {
         let f = finish.clone();
         bar.connect_stop(move || f(Reply::Err("O usuário parou o agente no Cesar".into())));
     }
+}
+
+const AGENT_WORLD: &str = "cesar-agent";
+const AGENT_PAGE_JS: &str = include_str!("agent_page.js");
+/// How long a Permitir/Negar question waits before counting as Negar.
+const AGENT_CONFIRM_SECONDS: u32 = 120;
+/// After a click or key, how long to wait for a navigation to start.
+const AGENT_SETTLE_MS: u64 = 400;
+
+fn confirm_seconds() -> u32 {
+    // Tests shorten the wait; users always get the full two minutes.
+    std::env::var("CESAR_AGENT_CONFIRM_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(AGENT_CONFIRM_SECONDS)
+}
+
+/// Resolves the tab, shows it, and runs `f` with its page.
+fn with_page(inner: &Shared, tab: Option<u64>, done: Done, f: impl FnOnce(&Shared, webkit6::WebView, Done) + 'static) {
+    match agent_tab(inner, tab) {
+        Ok(id) => match agent_view(inner, id) {
+            Some(view) => f(inner, view, done),
+            None => done(Reply::Err("A aba não pôde ser carregada".into())),
+        },
+        Err(e) => done(Reply::Err(e)),
+    }
+}
+
+/// Evaluates `expr` (after loading `agent_page.js`) in the agent's isolated world and
+/// returns its JSON value; JS exceptions come back as `Err(message)`.
+fn page_call(view: &webkit6::WebView, expr: &str, cb: impl FnOnce(Result<serde_json::Value, String>) + 'static) {
+    let script = format!("{AGENT_PAGE_JS}\n;JSON.stringify({expr})");
+    view.evaluate_javascript(
+        &script,
+        Some(AGENT_WORLD),
+        None,
+        None::<&gtk::gio::Cancellable>,
+        move |r| {
+            cb(match r {
+                Ok(v) => {
+                    let text = v.to_str();
+                    serde_json::from_str(&text).map_err(|e| format!("resposta inválida da página: {e}"))
+                }
+                Err(e) => Err(e.message().to_string()),
+            })
+        },
+    );
+}
+
+/// Runs an action that may submit a form: asks the user first when the page says so.
+fn act(inner: &Shared, view: webkit6::WebView, done: Done, expr: impl Fn(bool) -> String + 'static) {
+    let weak = Rc::downgrade(inner);
+    let first = expr(false);
+    let v = view.clone();
+    page_call(&view, &first, move |r| {
+        let Some(inner) = weak.upgrade() else { return };
+        let value = match r {
+            Ok(v) => v,
+            Err(e) => return done(Reply::Err(e)),
+        };
+        let Some(kind) = value.get("needsConfirm").and_then(|k| k.as_str()) else {
+            return settle(&inner, v, done);
+        };
+        let host = value
+            .get("host")
+            .and_then(|h| h.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let question = if kind == "payment" {
+            format!("Claude quer fazer um pagamento em {host}")
+        } else {
+            format!("Claude quer enviar um formulário em {host}")
+        };
+        let Some(bar) = inner.agent_bar.clone() else {
+            return done(Reply::Err("sem faixa do agente".into()));
+        };
+        let weak = Rc::downgrade(&inner);
+        let denied = format!("O usuário negou: {question}");
+        let qid = bar.ask(&question, move |yes| {
+            let Some(inner) = weak.upgrade() else { return };
+            if !yes {
+                return done(Reply::Err(denied));
+            }
+            let weak = Rc::downgrade(&inner);
+            let v2 = v.clone();
+            page_call(&v, &expr(true), move |r| match (r, weak.upgrade()) {
+                (Ok(_), Some(inner)) => settle(&inner, v2, done),
+                (Err(e), _) => done(Reply::Err(e)),
+                (Ok(_), None) => {}
+            });
+        });
+        gtk::glib::timeout_add_seconds_local_once(confirm_seconds(), move || bar.cancel_question(qid));
+    });
+}
+
+/// After an action: if it started a navigation, wait for the page; else reply now.
+fn settle(inner: &Shared, view: webkit6::WebView, done: Done) {
+    let weak = Rc::downgrade(inner);
+    gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(AGENT_SETTLE_MS), move || {
+        let Some(inner) = weak.upgrade() else { return };
+        let id = inner
+            .engine
+            .borrow()
+            .ids()
+            .into_iter()
+            .find(|id| owns(&inner, *id, &view));
+        match id {
+            Some(id) if view.is_loading() => wait_load(&inner, id, done),
+            Some(id) => done(text_reply(format!("ok · {}", page_summary(id, &view)))),
+            None => done(text_reply("ok")),
+        }
+    });
+}
+
+/// Agent window downloads ask first: the download is cancelled, and started again
+/// (marked as allowed) only if the user says Permitir.
+fn guard_agent_downloads(inner: &Shared) {
+    let Some(bar) = inner.agent_bar.clone() else { return };
+    let allowed: Rc<RefCell<std::collections::HashSet<String>>> = Rc::default();
+    let session = inner.engine.borrow().factory().session().clone();
+    let weak_session = session.downgrade();
+    session.connect_download_started(move |_, download| {
+        let Some(uri) = download.request().and_then(|r| r.uri()).map(|u| u.to_string()) else {
+            return;
+        };
+        if allowed.borrow_mut().remove(&uri) {
+            return;
+        }
+        download.cancel();
+        let file = uri
+            .split(['?', '#'])
+            .next()
+            .and_then(|u| u.rsplit('/').next())
+            .filter(|f| !f.is_empty())
+            .unwrap_or("um arquivo")
+            .to_string();
+        let (allowed, weak_session, uri2) = (allowed.clone(), weak_session.clone(), uri.clone());
+        let qid = bar.ask(&format!("Claude quer baixar {file}"), move |yes| {
+            if yes && let Some(s) = weak_session.upgrade() {
+                allowed.borrow_mut().insert(uri2.clone());
+                s.download_uri(&uri2);
+            }
+        });
+        let bar = bar.clone();
+        gtk::glib::timeout_add_seconds_local_once(confirm_seconds(), move || bar.cancel_question(qid));
+    });
 }

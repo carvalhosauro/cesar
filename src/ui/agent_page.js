@@ -1,0 +1,228 @@
+// Runs in the isolated world "cesar-agent": shares the DOM with the page, not its
+// globals. Loaded before every call.
+{
+  window.__cesar = (() => {
+    const MAX_ELEMENTS = 400;
+    const MAX_TEXT = 20000;
+    const MAX_NAME = 80;
+    // Refs live on the elements as `data-cesar-ref` (state in this world does not
+    // survive between evaluations); the counter lives on <html>.
+    const ATTR = "data-cesar-ref";
+    const refOf = (el) => {
+      let r = el.getAttribute(ATTR);
+      if (!r) {
+        const root = document.documentElement;
+        r = String((parseInt(root.getAttribute("data-cesar-next") || "0", 10) || 0) + 1);
+        root.setAttribute("data-cesar-next", r);
+        el.setAttribute(ATTR, r);
+      }
+      return r;
+    };
+    const get = (r) => {
+      const el = document.querySelector(`[${ATTR}="${Number(r)}"]`);
+      if (!el) {
+        throw new Error(`ref ${r} não existe mais nesta página; chame read_page de novo`);
+      }
+      return el;
+    };
+    const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+    const short = (s) => {
+      s = clean(s);
+      return s.length > MAX_NAME ? s.slice(0, MAX_NAME - 1) + "…" : s;
+    };
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return false;
+      const st = getComputedStyle(el);
+      return st.visibility !== "hidden" && st.display !== "none" && st.opacity !== "0";
+    };
+
+    const INTERACTIVE_ROLES = new Set([
+      "button", "link", "checkbox", "radio", "tab", "menuitem", "option", "switch",
+      "textbox", "searchbox", "combobox", "slider", "spinbutton",
+    ]);
+    const role = (el) => {
+      const explicit = el.getAttribute("role");
+      if (explicit) return explicit;
+      const tag = el.tagName.toLowerCase();
+      switch (tag) {
+        case "a": return el.hasAttribute("href") ? "link" : "";
+        case "button": case "summary": return "button";
+        case "select": return "combobox";
+        case "textarea": return "textbox";
+        case "img": return "img";
+        case "nav": return "navigation";
+        case "main": return "main";
+        case "form": return "form";
+        case "dialog": return "dialog";
+        case "h1": case "h2": case "h3": case "h4": case "h5": case "h6": return "heading";
+        case "input": {
+          const t = (el.getAttribute("type") || "text").toLowerCase();
+          if (t === "hidden") return "";
+          if (["submit", "button", "reset", "image"].includes(t)) return "button";
+          if (t === "checkbox" || t === "radio") return t;
+          if (t === "search") return "searchbox";
+          if (t === "range") return "slider";
+          return "textbox";
+        }
+      }
+      if (el.isContentEditable && el.parentElement && !el.parentElement.isContentEditable) return "textbox";
+      return "";
+    };
+    const isInteractive = (el, r) =>
+      INTERACTIVE_ROLES.has(r) ||
+      el.hasAttribute("onclick") ||
+      (el.tabIndex >= 0 && el.hasAttribute("tabindex"));
+
+    const name = (el) => {
+      const aria = el.getAttribute("aria-label");
+      if (aria) return short(aria);
+      const by = el.getAttribute("aria-labelledby");
+      if (by) {
+        const t = by.split(/\s+/).map((id) => document.getElementById(id)?.innerText || "").join(" ");
+        if (clean(t)) return short(t);
+      }
+      if (el.labels && el.labels.length) return short(el.labels[0].innerText);
+      for (const a of ["alt", "title", "placeholder"]) {
+        if (el.getAttribute(a)) return short(el.getAttribute(a));
+      }
+      if (el.tagName === "INPUT" && ["submit", "button", "reset"].includes(el.type)) return short(el.value);
+      return short(el.innerText || el.textContent);
+    };
+    const state = (el, r) => {
+      const parts = [];
+      if (r === "textbox" || r === "searchbox" || r === "combobox") {
+        const v = el.isContentEditable ? el.innerText : el.value;
+        if (v) parts.push(`valor: "${short(v)}"`);
+      }
+      if (r === "checkbox" || r === "radio" || r === "switch") parts.push(el.checked ? "marcado" : "desmarcado");
+      if (el.disabled) parts.push("desabilitado");
+      if (r === "heading") parts.push(`nível ${el.tagName.slice(1) || el.getAttribute("aria-level") || ""}`);
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > innerHeight) parts.push("fora da tela");
+      return parts.length ? ` (${parts.join(", ")})` : "";
+    };
+
+    const snapshot = (interactiveOnly) => {
+      const lines = [`${document.title} — ${location.href}`];
+      let count = 0;
+      let truncated = false;
+      const walk = (node, depth) => {
+        for (const el of node.children) {
+          if (count >= MAX_ELEMENTS) { truncated = true; return; }
+          if (!visible(el) && el.tagName !== "DETAILS") continue;
+          const r = role(el);
+          const keep = isInteractive(el, r) ||
+            (!interactiveOnly && ["heading", "img", "navigation", "main", "form", "dialog"].includes(r));
+          if (keep) {
+            const container = ["navigation", "main", "form", "dialog"].includes(r);
+            const n = container ? short(el.getAttribute("aria-label") || el.getAttribute("title")) : name(el);
+            if (r === "img" && !n) { walk(el, depth); continue; }
+            lines.push(`${"  ".repeat(depth)}[${refOf(el)}] ${r || el.tagName.toLowerCase()} "${n}"${state(el, r)}`);
+            count++;
+            // An interactive element's inside is described by its name.
+            if (!isInteractive(el, r)) walk(el, depth + 1);
+          } else {
+            if (el.shadowRoot) walk(el.shadowRoot, depth);
+            walk(el, depth);
+          }
+        }
+      };
+      if (document.body) walk(document.body, 0);
+      if (truncated) lines.push(`… (cortado em ${MAX_ELEMENTS} elementos; use interactive_only ou scroll)`);
+      return lines.join("\n");
+    };
+
+    const submittingForm = (el) => {
+      const form = el.form || el.closest("form");
+      if (!form) return null;
+      const tag = el.tagName;
+      const type = (el.getAttribute("type") || "").toLowerCase();
+      if (tag === "BUTTON" && (type === "" || type === "submit")) return form;
+      if (tag === "INPUT" && (type === "submit" || type === "image")) return form;
+      return null;
+    };
+    const confirmFor = (form) => {
+      const pay = form.querySelector('[autocomplete^="cc-"], [autocomplete*=" cc-"]');
+      let host = location.host;
+      try { host = new URL(form.action || location.href).host; } catch (_) {}
+      return { needsConfirm: pay ? "payment" : "form", host };
+    };
+    const submit = (form) => (form.requestSubmit ? form.requestSubmit() : form.submit());
+
+    const click = (r, force) => {
+      const el = get(r);
+      el.scrollIntoView({ block: "center", inline: "center" });
+      const form = submittingForm(el);
+      if (form && !force) return confirmFor(form);
+      const rect = el.getBoundingClientRect();
+      const opts = { bubbles: true, cancelable: true, composed: true, clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2, button: 0 };
+      el.dispatchEvent(new PointerEvent("pointerdown", opts));
+      el.dispatchEvent(new MouseEvent("mousedown", opts));
+      if (el.focus) el.focus();
+      el.dispatchEvent(new PointerEvent("pointerup", opts));
+      el.dispatchEvent(new MouseEvent("mouseup", opts));
+      el.click();
+      return { ok: true };
+    };
+
+    const setValue = (el, text) => {
+      if (el.isContentEditable) {
+        el.textContent = text;
+      } else {
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+          : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text);
+      }
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, data: text, inputType: "insertText" }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+
+    const typeText = (r, text, doSubmit, force) => {
+      const el = get(r);
+      el.scrollIntoView({ block: "center" });
+      if (el.focus) el.focus();
+      setValue(el, text);
+      if (!doSubmit) return { ok: true };
+      const form = el.form || el.closest("form");
+      if (form) {
+        if (!force) return confirmFor(form);
+        submit(form);
+        return { ok: true };
+      }
+      return key("Enter", force);
+    };
+
+    const KEYS = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Space: 32, " ": 32 };
+    const key = (name, force) => {
+      const el = document.activeElement || document.body;
+      const form = el.form || (el.closest && el.closest("form"));
+      if (name === "Enter" && form && el.tagName !== "TEXTAREA" && !force) return confirmFor(form);
+      const keyName = name === "Space" ? " " : name;
+      const opts = { key: keyName, code: name, keyCode: KEYS[name] || 0, which: KEYS[name] || 0, bubbles: true, cancelable: true, composed: true };
+      const goOn = el.dispatchEvent(new KeyboardEvent("keydown", opts));
+      el.dispatchEvent(new KeyboardEvent("keyup", opts));
+      if (goOn) {
+        if (name === "Enter" && form && el.tagName !== "TEXTAREA") submit(form);
+        else if (name === "Enter" && el.click && ["A", "BUTTON"].includes(el.tagName)) el.click();
+        else if (name === "Tab") {
+          const all = [...document.querySelectorAll("a[href], button, input, select, textarea, [tabindex]")]
+            .filter((e) => e.tabIndex >= 0 && !e.disabled && visible(e));
+          const i = all.indexOf(el);
+          (all[i + 1] || all[0])?.focus();
+        }
+      }
+      return { ok: true };
+    };
+
+    const scroll = (r, dy) => {
+      if (r) get(r).scrollIntoView({ block: "center" });
+      else window.scrollBy(0, dy);
+      return { ok: true, scrollY: Math.round(window.scrollY), height: document.documentElement.scrollHeight };
+    };
+
+    const text = () => (document.body ? document.body.innerText : "").slice(0, MAX_TEXT);
+
+    return { snapshot, text, click, type: typeText, key, scroll };
+  })();
+}
