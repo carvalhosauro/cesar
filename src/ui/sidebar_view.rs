@@ -50,6 +50,9 @@ pub type Icons = std::collections::HashMap<TabId, gdk::Texture>;
 
 pub struct SidebarView {
     clip: WidthClip,
+    fold_icon: PanelIcon,
+    /// Icon of the folded layout's expand button (rebuilt with the layout).
+    unfold_icon: std::cell::RefCell<Option<PanelIcon>>,
     root: gtk::Box,
     body: gtk::Box,
     nav_buttons: gtk::Box,
@@ -169,7 +172,7 @@ impl SidebarView {
             .spacing(2)
             .build();
         let fold = icon_button("cesar-sidebar", "Dobrar coluna · Ctrl+S");
-        PanelIcon::for_button(&fold);
+        let fold_icon = PanelIcon::for_button(&fold, true);
         emit(&on_action, &fold, || SidebarAction::ToggleFold);
         let back = icon_button("go-previous-symbolic", "Voltar · Alt+←");
         emit(&on_action, &back, || SidebarAction::Back);
@@ -193,6 +196,8 @@ impl SidebarView {
         clip.set_width_request(SIDEBAR_WIDTH);
         SidebarView {
             clip,
+            fold_icon,
+            unfold_icon: std::cell::RefCell::new(None),
             root,
             body,
             nav_buttons,
@@ -253,6 +258,14 @@ impl SidebarView {
         anim.play();
     }
 
+    /// Animates both fold icons (expanded and folded layouts) towards `expanded`.
+    pub fn animate_fold_icons(&self, expanded: bool) {
+        self.fold_icon.animate_expanded(expanded);
+        if let Some(icon) = self.unfold_icon.borrow().as_ref() {
+            icon.animate_expanded(expanded);
+        }
+    }
+
     pub fn set_animating(&self, on: bool) {
         self.animating.set(on);
     }
@@ -262,6 +275,7 @@ impl SidebarView {
         self.root.set_width_request(width);
         if !self.animating.get() {
             self.clip.set_width_request(width);
+            self.fold_icon.set_expanded(!folded);
         }
         if folded {
             self.root.add_css_class("folded");
@@ -292,7 +306,9 @@ impl SidebarView {
         if !s.folders().is_empty() {
             list.append(&divider());
         }
-        if !folded {
+        if folded {
+            list.append(&self.folded_new_tab());
+        } else {
             list.append(&self.new_tab_row(!s.loose().is_empty()));
         }
         for &id in s.loose() {
@@ -311,7 +327,7 @@ impl SidebarView {
     fn address_row(&self, folded: bool, nav: &NavState) -> gtk::Widget {
         if folded {
             let unfold = icon_button("cesar-sidebar", "Expandir coluna · Ctrl+S");
-            PanelIcon::for_button(&unfold);
+            self.unfold_icon.replace(Some(PanelIcon::for_button(&unfold, false)));
             emit(&self.on_action, &unfold, || SidebarAction::ToggleFold);
             let search = icon_button("cesar-search", "Buscar · Ctrl+T");
             emit(&self.on_action, &search, || SidebarAction::OpenAddress);
@@ -491,6 +507,23 @@ impl SidebarView {
         col.upcast()
     }
 
+    /// Folded "Nova aba": a plus inside a dashed squircle.
+    fn folded_new_tab(&self) -> gtk::Widget {
+        let button = gtk::Button::builder()
+            .icon_name("list-add-symbolic")
+            .css_classes(["flat", "icon-button"])
+            .tooltip_text("Nova aba · Ctrl+T")
+            .height_request(34)
+            .hexpand(true)
+            .build();
+        emit(&self.on_action, &button, || SidebarAction::NewTab);
+        let bin = hover_bin(ROW_RADIUS, None);
+        bin.set_border(Some((subtle_border(), 1.0)));
+        bin.set_border_dash(&NEW_TAB_DASH);
+        bin.set_child(Some(&button));
+        bin.upcast()
+    }
+
     fn new_tab_row(&self, can_clear: bool) -> gtk::Widget {
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -528,10 +561,8 @@ impl SidebarView {
                 .height_request(26)
                 .build();
             emit(&self.on_action, &clear, || SidebarAction::ClearLoose);
-            let clear_bin = hover_bin(CLEAR_RADIUS, None);
-            clear_bin.set_child(Some(&clear));
-            clear_bin.set_valign(gtk::Align::Center);
-            row.append(&clear_bin);
+            clear.set_valign(gtk::Align::Center);
+            row.append(&clear);
         }
         row.upcast()
     }

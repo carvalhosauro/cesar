@@ -84,6 +84,7 @@ window.cesar {
 
 .clear-button:hover {
   color: #f5f5f7;
+  text-decoration-line: underline;
 }
 
 .favicon-letter {

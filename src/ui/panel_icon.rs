@@ -1,5 +1,6 @@
 //! Animated "sidebar" icon for the fold buttons: a squircle panel outline with an inner
-//! bar that widens while the pointer is over the button (as in Linear).
+//! bar that is thin when the sidebar is folded and wide when it is expanded. Clicking the
+//! button animates it to the other state (as in Linear).
 
 use std::cell::{Cell, RefCell};
 
@@ -15,17 +16,16 @@ use super::squircle_bin::to_gsk_path;
 const SIZE: i32 = 16;
 const OUTLINE_RADIUS: f64 = 3.5;
 const STROKE: f32 = 1.5;
-/// Inner bar width at rest and when hovered (px).
-const BAR_REST: f64 = 1.5;
-const BAR_HOVER: f64 = 4.5;
-const HOVER_MS: u32 = 180;
+/// Inner bar width when folded and when expanded (px).
+const BAR_FOLDED: f64 = 1.5;
+const BAR_EXPANDED: f64 = 4.5;
 
 mod imp {
     use super::*;
 
     #[derive(Default)]
     pub struct PanelIcon {
-        /// 0 = rest, 1 = hovered.
+        /// 0 = folded, 1 = expanded.
         pub progress: Cell<f64>,
         pub animation: RefCell<Option<adw::TimedAnimation>>,
     }
@@ -54,7 +54,7 @@ mod imp {
             snapshot.translate(&graphene::Point::new(ox as f32, oy as f32));
             let outline = to_gsk_path(&squircle(bw, bh, OUTLINE_RADIUS, CORNER_SMOOTHING));
             snapshot.append_stroke(&outline, &gsk::Stroke::new(STROKE), &color);
-            let bar = BAR_REST + (BAR_HOVER - BAR_REST) * self.progress.get();
+            let bar = BAR_FOLDED + (BAR_EXPANDED - BAR_FOLDED) * self.progress.get();
             let inset = 3.0;
             snapshot.append_color(
                 &color,
@@ -72,25 +72,26 @@ glib::wrapper! {
 }
 
 impl PanelIcon {
-    /// Creates the icon and makes it react to the pointer entering/leaving `button`.
-    pub fn for_button(button: &gtk::Button) -> Self {
+    /// Creates the icon showing `expanded` as `button`'s content.
+    pub fn for_button(button: &gtk::Button, expanded: bool) -> Self {
         let icon: Self = glib::Object::new();
+        icon.imp().progress.set(if expanded { 1.0 } else { 0.0 });
         button.set_child(Some(&icon));
-        let motion = gtk::EventControllerMotion::new();
-        let enter = icon.downgrade();
-        motion.connect_enter(move |_, _, _| {
-            if let Some(i) = enter.upgrade() {
-                i.animate_to(1.0);
-            }
-        });
-        let leave = icon.downgrade();
-        motion.connect_leave(move |_| {
-            if let Some(i) = leave.upgrade() {
-                i.animate_to(0.0);
-            }
-        });
-        button.add_controller(motion);
         icon
+    }
+
+    /// Animates to a state over the fold animation's duration.
+    pub fn animate_expanded(&self, expanded: bool) {
+        self.animate_to(if expanded { 1.0 } else { 0.0 });
+    }
+
+    /// Shows a state without animating (used when the layout is rebuilt).
+    pub fn set_expanded(&self, expanded: bool) {
+        if let Some(old) = self.imp().animation.take() {
+            old.pause();
+        }
+        self.imp().progress.set(if expanded { 1.0 } else { 0.0 });
+        self.queue_draw();
     }
 
     fn animate_to(&self, to: f64) {
@@ -104,7 +105,13 @@ impl PanelIcon {
                 i.queue_draw();
             }
         });
-        let anim = adw::TimedAnimation::new(self, self.imp().progress.get(), to, HOVER_MS, target);
+        let anim = adw::TimedAnimation::new(
+            self,
+            self.imp().progress.get(),
+            to,
+            super::metrics::FOLD_ANIMATION_MS,
+            target,
+        );
         anim.set_easing(adw::Easing::EaseOutCubic);
         anim.play();
         self.imp().animation.replace(Some(anim));

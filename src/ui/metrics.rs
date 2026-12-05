@@ -14,7 +14,7 @@ pub const DIALOG_RADIUS: f64 = 16.0;
 pub const PIN_RADIUS: f64 = 10.0;
 pub const ROW_RADIUS: f64 = 8.0;
 pub const FAVICON_RADIUS: f64 = 4.0;
-pub const CLEAR_RADIUS: f64 = 6.0;
+pub const NEW_TAB_DASH: [f32; 2] = [3.0, 3.0];
 /// Half of the 32 px icon button: a round hover background.
 pub const ICON_HOVER_RADIUS: f64 = 16.0;
 pub const FOLD_ANIMATION_MS: u32 = 320;

@@ -43,6 +43,8 @@ mod imp {
         pub radius: Cell<f64>,
         pub background: RefCell<Option<gdk::RGBA>>,
         pub border: RefCell<Option<(gdk::RGBA, f32)>>,
+        /// Dash pattern for the border (on, off, … in px); empty = solid.
+        pub dash: RefCell<Vec<f32>>,
         pub fallback_rounded: Cell<bool>,
         pub child: RefCell<Option<gtk::Widget>>,
     }
@@ -99,7 +101,12 @@ mod imp {
             }
             snapshot.pop();
             if let Some((color, width)) = self.border.borrow().as_ref() {
-                snapshot.append_stroke(&path, &gsk::Stroke::new(*width), color);
+                let stroke = gsk::Stroke::new(*width);
+                let dash = self.dash.borrow();
+                if !dash.is_empty() {
+                    stroke.set_dash(&dash);
+                }
+                snapshot.append_stroke(&path, &stroke, color);
             }
         }
     }
@@ -137,6 +144,11 @@ impl SquircleBin {
 
     pub fn set_background(&self, color: Option<gdk::RGBA>) {
         self.imp().background.replace(color);
+        self.queue_draw();
+    }
+
+    pub fn set_border_dash(&self, dash: &[f32]) {
+        self.imp().dash.replace(dash.to_vec());
         self.queue_draw();
     }
 

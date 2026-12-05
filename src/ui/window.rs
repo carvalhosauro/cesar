@@ -185,23 +185,25 @@ fn install_shortcuts(inner: &Shared) {
             })),
         ));
     }
-    for (accel, step) in [("<Control>Tab", 1isize), ("<Control><Shift>ISO_Left_Tab", -1isize)] {
-        let weak = Rc::downgrade(inner);
-        controller.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string(accel),
-            Some(gtk::CallbackAction::new(move |_, _| {
-                if let Some(inner) = weak.upgrade() {
-                    cycle_recent(&inner, step);
-                }
-                gtk::glib::Propagation::Stop
-            })),
-        ));
-    }
     inner.window.add_controller(controller);
 
-    // Releasing Ctrl ends a Ctrl+Tab cycle; the tab reached stays active.
+    // Ctrl+Tab is caught in the capture phase, before GTK's focus navigation or the page
+    // can consume it. Releasing Ctrl ends the cycle; the tab reached stays active.
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(inner);
+    keys.connect_key_pressed(move |_, key, _, state| {
+        let ctrl = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+        let step = match key {
+            gtk::gdk::Key::Tab if ctrl => 1,
+            gtk::gdk::Key::ISO_Left_Tab if ctrl => -1,
+            _ => return gtk::glib::Propagation::Proceed,
+        };
+        if let Some(inner) = weak.upgrade() {
+            cycle_recent(&inner, step);
+        }
+        gtk::glib::Propagation::Stop
+    });
     let weak = Rc::downgrade(inner);
     keys.connect_key_released(move |_, key, _, _| {
         if matches!(key, gtk::gdk::Key::Control_L | gtk::gdk::Key::Control_R)
@@ -698,6 +700,7 @@ fn toggle_fold(inner: &Shared) {
         inner.sidebar_view.set_animating(true);
         render_sidebar(inner);
     }
+    inner.sidebar_view.animate_fold_icons(!folding);
     let weak = Rc::downgrade(inner);
     inner.sidebar_view.animate_width(from, to, move || {
         if let Some(inner) = weak.upgrade() {
