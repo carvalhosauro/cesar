@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Performance gate for a branch or PR. Exits 1 when a budget is over or a metric got worse.
+
+  scripts/perf-gate              # build, microbenchmarks, bench.py --quick --check, compare
+  scripts/perf-gate --no-build
+
+Steps:
+  1. cargo test --profile profiling --test perf_micro -- --ignored   (headless budgets)
+  2. bench.py --quick --check --label <branch>                       (GUI budgets; saved to history)
+  3. compare against main measured the same day on the same machine (memory and startup
+     drift by 5-10 % between days with no code change): the newest history run labelled
+     "main" if it is from today and from the branch's merge-base, otherwise main is built
+     in a worktree (~/.cache/cesar-bench/ref-main) and benchmarked now. Fails on a
+     regression: more than 5 % worse AND past the noise floor of that unit.
+The Markdown table it prints goes in the PR's "Performance" section.
+Needs a graphical session, no other Cesar running, and a real disk for $TMPDIR.
+"""
+import datetime, glob, json, os, subprocess, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HISTORY = os.path.join(ROOT, "docs", "perf", "history")
+REGRESSION = 0.05
+# Changes smaller than this are noise for the unit (key suffix), whatever the percentage.
+NOISE = {"_pct": 0.2, "_mb": 8.0, "_us": 300.0, "_ms": 40.0, "writes_load": 3.0, "over_16ms": 0.5}
+# Counts that describe the scenario rather than its cost: never a regression.
+INFO = ("renders", "renders_full", "renders_rows", "saves", "save_skips", "wakeups_s", "write_kb", "page_processes")
+
+
+def run(cmd, **kw):
+    print("$", " ".join(cmd), flush=True)
+    return subprocess.run(cmd, cwd=ROOT, **kw)
+
+
+def branch():
+    out = subprocess.run(["git", "-C", ROOT, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True).stdout
+    return out.strip().replace("/", "-") or "branch"
+
+
+def newest(label):
+    files = sorted(glob.glob(os.path.join(HISTORY, f"*-{label}.json")), key=os.path.getmtime)
+    return files[-1] if files else None
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True).stdout.strip()
+
+
+def reference():
+    """History run of main for today's merge-base, measuring it first if needed."""
+    base = git("merge-base", "main", "HEAD")[:7]
+    today = datetime.date.today().isoformat()
+    ready = os.path.join(HISTORY, f"{today}-{base}-main.json")
+    if os.path.exists(ready):
+        return ready
+    tree = os.path.expanduser("~/.cache/cesar-bench/ref-main")
+    if not os.path.isdir(tree):
+        run(["git", "worktree", "add", "--detach", tree, base])
+    else:
+        subprocess.run(["git", "-C", tree, "checkout", "--detach", "-f", base], check=True)
+    # Older revisions may lack the profiling profile: define it here, identical to Cargo.toml's.
+    profile = ['profile.profiling.inherits="release"', 'profile.profiling.lto="thin"', "profile.profiling.codegen-units=1",
+               'profile.profiling.debug="line-tables-only"', "profile.profiling.strip=false"]
+    cmd = ["cargo", "build", "-q", "--locked", "--profile", "profiling"]
+    for c in profile:
+        cmd += ["--config", c]
+    subprocess.run(cmd, cwd=tree, check=True)
+    env = dict(os.environ, CESAR_BENCH_TARGET=os.path.join(tree, "target"))
+    run([sys.executable, "scripts/bench.py", "--quick", "--no-build", "--label", "main"], env=env)
+    # bench.py names the file after the current checkout's commit; rename it after main's.
+    made = newest("main")
+    if made and made != ready:
+        os.replace(made, ready)
+    return ready if os.path.exists(ready) else None
+
+
+def flat(path):
+    with open(path) as f:
+        doc = json.load(f)
+    return {f"{s}.{k}": v for s, d in doc["scenarios"].items() for k, v in d["median"].items()}
+
+
+def floor(key):
+    return next((v for suffix, v in NOISE.items() if key.endswith(suffix)), 0.0)
+
+
+def regressions(ref, new):
+    out = []
+    for key, old in ref.items():
+        cur = new.get(key)
+        if cur is None or old is None or key.split(".", 1)[1].startswith(INFO):
+            continue
+        if cur > old * (1 + REGRESSION) and cur - old > floor(key):
+            out.append((key, old, cur))
+    return out
+
+
+def main():
+    build = "--no-build" not in sys.argv
+    env = dict(os.environ, TMPDIR=os.environ.get("CESAR_PERF_TMPDIR", os.path.expanduser("~/.cache/cesar-bench/tmp")))
+    os.makedirs(env["TMPDIR"], exist_ok=True)
+    failed = []
+    micro = run(["cargo", "test", "--locked", "--profile", "profiling", "--test", "perf_micro", "--", "--ignored", "--nocapture"], env=env)
+    if micro.returncode:
+        failed.append("perf_micro")
+    label = branch()
+    bench = [sys.executable, "scripts/bench.py", "--quick", "--check", "--label", label]
+    if not build:
+        bench.append("--no-build")
+    if run(bench).returncode:
+        failed.append("budgets")
+    new_path = newest(label)
+    ref_path = reference()
+    if new_path and ref_path:
+        print("\n## Performance\n")
+        run([sys.executable, "scripts/bench.py", "compare", ref_path, new_path])
+        worse = regressions(flat(ref_path), flat(new_path))
+        for key, old, cur in worse:
+            print(f"REGRESSION {key}: {old} -> {cur}")
+        if worse:
+            failed.append("regressions")
+    else:
+        print("no reference run of main: comparison skipped")
+    print("\nperf-gate:", "FAILED (" + ", ".join(failed) + ")" if failed else "ok")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

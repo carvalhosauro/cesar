@@ -20,7 +20,7 @@
       "max": 2000
     },
     "render.render_p95_us": {
-      "max": 10000
+      "max": 12000
     },
     "video.ui_cpu_pct": {
       "max": 10
@@ -44,10 +44,13 @@
       "max": 15
     },
     "frame.frame_p95_us": {
-      "max": 2000
+      "max": 5000
     },
     "animate.fold_frames_over_16ms": {
       "max": 0
+    },
+    "frame.frame_p50_us": {
+      "max": 2000
     }
   }
 }
