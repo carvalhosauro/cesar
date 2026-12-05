@@ -64,6 +64,12 @@ fn corner_params(radius: f64, smoothing: f64, budget: f64) -> Option<Corner> {
     })
 }
 
+/// Side of the square at each corner that holds the curve (the rest of the outline is
+/// straight edges). 0 when the shape has no rounding.
+pub fn corner_extent(width: f64, height: f64, radius: f64, smoothing: f64) -> f64 {
+    corner_params(radius, smoothing, width.min(height) / 2.0).map_or(0.0, |k| k.p)
+}
+
 /// Closed clockwise outline of a `width`×`height` rectangle with G2 corners,
 /// starting with a `MoveTo` on the top edge. Layout: `MoveTo`, then per corner
 /// (top-right, bottom-right, bottom-left, top-left) `CubicTo, ArcTo, CubicTo, LineTo`.
@@ -235,6 +241,32 @@ mod tests {
                 .iter()
                 .all(|s| matches!(s, Seg::MoveTo(_) | Seg::LineTo(_)))
         );
+    }
+
+    #[test]
+    fn corner_extent_matches_corner_params() {
+        assert!((corner_extent(800.0, 600.0, 6.0, 0.6) - 9.6).abs() < 1e-9);
+        // A narrow box limits the corner to half its smaller side.
+        assert!((corner_extent(10.0, 100.0, 6.0, 0.6) - 5.0).abs() < 1e-9);
+        assert_eq!(corner_extent(100.0, 100.0, 0.0, 0.6), 0.0);
+    }
+
+    #[test]
+    fn corner_patches_cover_the_curve() {
+        for &(w, h, r) in &[(800.0, 600.0, 6.0), (300.0, 40.0, 16.0), (64.0, 64.0, 30.0)] {
+            let e = corner_extent(w, h, r, CORNER_SMOOTHING);
+            let on_edge =
+                |p: &Pt| p.x.abs() < 1e-9 || (p.x - w).abs() < 1e-9 || p.y.abs() < 1e-9 || (p.y - h).abs() < 1e-9;
+            let in_corner =
+                |p: &Pt| (p.x <= e + 1e-9 || p.x >= w - e - 1e-9) && (p.y <= e + 1e-9 || p.y >= h - e - 1e-9);
+            // Control points bound each cubic (convex hull); arcs stay between their ends.
+            let off_edge: Vec<Pt> = points(&squircle(w, h, r, CORNER_SMOOTHING))
+                .into_iter()
+                .filter(|p| !on_edge(p))
+                .collect();
+            assert!(!off_edge.is_empty());
+            assert!(off_edge.iter().all(in_corner), "{w}x{h} r{r}: {off_edge:?}");
+        }
     }
 
     #[test]
