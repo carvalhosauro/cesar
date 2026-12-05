@@ -123,6 +123,8 @@ struct Inner {
     zoom_toast: RefCell<Option<adw::Toast>>,
     /// A sidebar redraw is already queued for the next idle.
     render_pending: Cell<bool>,
+    /// What the sidebar showed at its last redraw (decides rebuild, patch or nothing).
+    drawn: RefCell<Option<crate::model::render_diff::Snapshot>>,
     /// Favicons by tab, and tabs whose favicon was already asked from the database.
     icons: RefCell<Icons>,
     icons_requested: RefCell<std::collections::HashSet<TabId>>,
@@ -399,6 +401,7 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
             current_toast: RefCell::new(None),
             zoom_toast: RefCell::new(None),
             render_pending: Cell::new(false),
+            drawn: RefCell::new(None),
             icons: RefCell::new(Icons::new()),
             icons_requested: RefCell::new(std::collections::HashSet::new()),
             icon_sites: RefCell::new(std::collections::HashMap::new()),
@@ -1916,13 +1919,40 @@ fn render_sidebar(inner: &Shared) {
         },
     };
     request_missing_icons(inner);
-    crate::perf::count(|c| c.renders_full += 1);
-    crate::perf::time(
-        |c| &mut c.render_us,
-        || {
-            inner
-                .sidebar_view
-                .render(&inner.sidebar.borrow(), inner.folded.get(), &nav, &inner.icons.borrow());
-        },
-    );
+    let next = {
+        let mut h = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&(&nav.host, nav.can_back, nav.can_forward), &mut h);
+        std::hash::Hash::hash(&inner.sidebar_view.accent().to_string(), &mut h);
+        let icons = inner.icons.borrow();
+        let icon = |id| icons.get(&id).map(|t| t.as_ptr() as u64);
+        let working = inner.sidebar_view.working();
+        crate::model::render_diff::Snapshot::new(
+            &inner.sidebar.borrow(),
+            inner.folded.get(),
+            std::hash::Hasher::finish(&h),
+            icon,
+            working,
+        )
+    };
+    let plan = crate::model::render_diff::plan(inner.drawn.borrow().as_ref(), &next);
+    let (s, icons) = (inner.sidebar.borrow(), inner.icons.borrow());
+    let patched = match plan {
+        crate::model::render_diff::RenderPlan::Nothing => true,
+        crate::model::render_diff::RenderPlan::Rows(ids) => crate::perf::time(
+            |c| &mut c.render_rows_us,
+            || inner.sidebar_view.update_rows(&s, &ids, &icons),
+        ),
+        crate::model::render_diff::RenderPlan::Rebuild => false,
+    };
+    if patched {
+        crate::perf::count(|c| c.renders_rows += 1);
+    } else {
+        crate::perf::count(|c| c.renders_full += 1);
+        crate::perf::time(
+            |c| &mut c.render_us,
+            || inner.sidebar_view.render(&s, inner.folded.get(), &nav, &icons),
+        );
+    }
+    drop((s, icons));
+    inner.drawn.replace(Some(next));
 }

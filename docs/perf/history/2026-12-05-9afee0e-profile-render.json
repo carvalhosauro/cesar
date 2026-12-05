@@ -1,0 +1,44 @@
+{
+ "schema": 1,
+ "date": "2026-12-05",
+ "commit": "9afee0e",
+ "dirty": true,
+ "label": "profile-render",
+ "profile": "profiling",
+ "machine": {
+  "kernel": "7.3.3-100.fc43.x86_64",
+  "cpus": 8,
+  "ram_mb": 7669
+ },
+ "scenarios": {
+  "render": {
+   "median": {
+    "render_p50_us": 5712,
+    "render_p95_us": 9600,
+    "render_max_us": 9913,
+    "rows_p95_us": 202,
+    "renders": 151,
+    "renders_full": 51,
+    "renders_rows": 102,
+    "saves": 2,
+    "save_skips": 1,
+    "save_p95_us": 307
+   },
+   "spread_pct": {},
+   "runs": [
+    {
+     "render_p50_us": 5712,
+     "render_p95_us": 9600,
+     "render_max_us": 9913,
+     "rows_p95_us": 202,
+     "renders": 151,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 2,
+     "save_skips": 1,
+     "save_p95_us": 307
+    }
+   ]
+  }
+ }
+}

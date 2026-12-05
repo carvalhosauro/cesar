@@ -33,19 +33,24 @@ done
 [[ -n "${pid:-}" ]] || { echo "Cesar não abriu" >&2; exit 1; }
 sleep "${PROFILE_DELAY:-12}"
 pids=$(ps -o pid= --ppid "$pid" | tr -s ' \n' ',' | sed 's/^,//;s/,$//')
-perf record -F 499 -g -p "$pid${pids:+,$pids}" -o "$data" -- sleep "$seconds" 2> "$data.log" || { cat "$data.log" >&2; exit 1; }
+perf record -F 499 -g -p "$pid${pids:+,$pids}" -o "$data" -- sleep "$seconds" 2> "$data.log" || true
+# perf exits non-zero when the app quits before the end; the samples taken still count.
+[[ -s "$data" ]] || { cat "$data.log" >&2; exit 1; }
+rm -f "$data.log"
 wait "$bench" || true
 
 report="$out_dir/$(date +%F)-$scenario.txt"
+# head closes the pipes early; that is not a failure here.
+set +o pipefail
 {
   echo "# perf: $scenario, ${seconds}s, commit $(git rev-parse --short HEAD)"
   echo "## Time per process"
-  perf report -i "$data" --stdio --sort comm --no-children -g none 2> /dev/null | grep -v '^#' | grep -v '^$' | head -15
+  perf report -i "$data" --no-inline --stdio --sort comm --no-children -g none 2> /dev/null | grep -v '^#' | grep -v '^$' | head -15
   echo "## UI process (cesar): per library"
-  perf report -i "$data" --comms cesar --stdio --sort dso --no-children -g none 2> /dev/null | grep -v '^#' | grep -v '^$' | head -15
+  perf report -i "$data" --no-inline --comms cesar --stdio --sort dso --no-children -g none 2> /dev/null | grep -v '^#' | grep -v '^$' | head -15
   echo "## UI process: top symbols, self"
-  perf report -i "$data" --comms cesar --stdio --sort sym --no-children -g none 2> /dev/null | grep -v '^#' | grep -v '^$' | head -25
+  perf report -i "$data" --no-inline --comms cesar --stdio --sort sym --no-children -g none 2> /dev/null | grep -v '^#' | grep -v '^$' | head -25
   echo "## UI process: top symbols, inclusive"
-  perf report -i "$data" --comms cesar --stdio --sort sym --children -g none 2> /dev/null | grep -v '^#' | grep -v '^$' | head -40
+  perf report -i "$data" --no-inline --comms cesar --stdio --sort sym --children -g none 2> /dev/null | grep -v '^#' | grep -v '^$' | head -40
 } > "$report"
 echo "$report"

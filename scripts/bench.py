@@ -99,8 +99,9 @@ def scenario_render(quick):
             b.call("tab_open", {"url": b.fixture("light.html", f"?n={i}")})
         time.sleep(2)
         s = b.perf_stats()
-        r = s["render"]
-        return {"render_p95_us": r["p95_us"], "render_max_us": r["max_us"], "renders": r["count"],
+        r, rows = s["render"], s["render_rows"]
+        return {"render_p50_us": r["p50_us"], "render_p95_us": r["p95_us"], "render_max_us": r["max_us"],
+                "rows_p95_us": rows["p95_us"], "renders": r["count"] + rows["count"],
                 "renders_full": s["renders_full"], "renders_rows": s["renders_rows"],
                 "saves": s["saves"], "save_skips": s["save_skips"], "save_p95_us": s["save"]["p95_us"]}
     finally:

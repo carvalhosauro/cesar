@@ -94,7 +94,9 @@ pub struct Counters {
     /// Sidebar redraws that rebuilt every row / that updated only changed rows.
     pub renders_full: u64,
     pub renders_rows: u64,
+    /// Full rebuilds / in-place row patches.
     pub render_us: Histogram,
+    pub render_rows_us: Histogram,
     /// Session saves written to disk / skipped because nothing changed.
     pub saves: u64,
     pub save_skips: u64,
@@ -167,6 +169,7 @@ pub fn snapshot(reset: bool) -> Value {
             "renders_full": c.renders_full,
             "renders_rows": c.renders_rows,
             "render": c.render_us.to_json(),
+            "render_rows": c.render_rows_us.to_json(),
             "saves": c.saves,
             "save_skips": c.save_skips,
             "save": c.save_us.to_json(),
