@@ -14,6 +14,7 @@ use super::squircle_bin::SquircleBin;
 use crate::engine::Engine;
 use crate::model::{Sidebar, TabId};
 use crate::profile::profile_paths;
+use crate::store::Store;
 use crate::url_input::{SearchEngine, normalize_input};
 use crate::webkit_factory::WebKitFactory;
 
@@ -28,6 +29,8 @@ struct Inner {
     sidebar: RefCell<Sidebar>,
     engine: RefCell<Engine<WebKitFactory>>,
     folded: Cell<bool>,
+    store: RefCell<Option<Store>>,
+    save_source: RefCell<Option<gtk::glib::SourceId>>,
 }
 
 type Shared = Rc<Inner>;
@@ -38,6 +41,17 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
 
     let paths = profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), DEFAULT_PROFILE)
         .expect("default profile id is valid");
+    let store = match Store::open(&paths.db) {
+        Ok(st) => Some(st),
+        Err(e) => {
+            gtk::glib::g_warning!("cesar", "cannot open session store: {e:?}");
+            None
+        }
+    };
+    let restored = store
+        .as_ref()
+        .and_then(|st| st.load().map_err(|e| gtk::glib::g_warning!("cesar", "cannot load session: {e:?}")).ok())
+        .unwrap_or_default();
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -72,9 +86,11 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             toasts: adw::ToastOverlay::new(),
             stack: stack.clone(),
             sidebar_view,
-            sidebar: RefCell::new(Sidebar::new()),
+            sidebar: RefCell::new(restored),
             engine: RefCell::new(Engine::new(WebKitFactory::new(&paths))),
             folded: Cell::new(false),
+            store: RefCell::new(store),
+            save_source: RefCell::new(None),
         }
     });
 
@@ -84,6 +100,14 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     inner.toasts.set_child(Some(&layout));
     window.set_content(Some(&inner.toasts));
     install_shortcuts(&inner);
+    // The window owns this closure, and the closure owns the only strong reference to
+    // `inner`: the app state lives exactly as long as the window. Every other callback
+    // holds a weak reference.
+    let keep_alive = inner.clone();
+    window.connect_close_request(move |_| {
+        save_now(&keep_alive);
+        gtk::glib::Propagation::Proceed
+    });
     refresh(&inner);
     window
 }
@@ -93,6 +117,8 @@ fn load_css() {
     provider.load_from_string(include_str!("style.css"));
     if let Some(display) = gtk::gdk::Display::default() {
         gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        // Dev: icons from the source tree. Packaging (Flatpak) installs them under hicolor.
+        gtk::IconTheme::for_display(&display).add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/resources/icons"));
     }
 }
 
@@ -272,6 +298,34 @@ fn active_url(inner: &Shared) -> Option<String> {
 fn refresh(inner: &Shared) {
     show_active(inner);
     render_sidebar(inner);
+    schedule_save(inner);
+}
+
+/// Saves the session `SAVE_DEBOUNCE_MS` after the last change.
+fn schedule_save(inner: &Shared) {
+    if let Some(id) = inner.save_source.take() {
+        id.remove();
+    }
+    let weak = Rc::downgrade(inner);
+    let id = gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(SAVE_DEBOUNCE_MS), move || {
+        if let Some(inner) = weak.upgrade() {
+            inner.save_source.take(); // this source has fired; don't remove it again
+            save_now(&inner);
+        }
+    });
+    inner.save_source.replace(Some(id));
+}
+
+/// Saves immediately. Failures are logged, never fatal.
+fn save_now(inner: &Shared) {
+    if let Some(id) = inner.save_source.take() {
+        id.remove();
+    }
+    if let Some(store) = inner.store.borrow_mut().as_mut() {
+        if let Err(e) = store.save(&inner.sidebar.borrow()) {
+            gtk::glib::g_warning!("cesar", "cannot save session: {e:?}");
+        }
+    }
 }
 
 fn show_active(inner: &Shared) {
@@ -298,6 +352,7 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
         if let Some(inner) = weak.upgrade() {
             inner.sidebar.borrow_mut().set_title(id, &v.title().unwrap_or_default());
             render_sidebar(&inner);
+            schedule_save(&inner);
         }
     });
     let weak = Rc::downgrade(inner);
@@ -307,6 +362,7 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
                 inner.sidebar.borrow_mut().set_url(id, &uri);
             }
             render_sidebar(&inner);
+            schedule_save(&inner);
         }
     });
     let weak = Rc::downgrade(inner);
