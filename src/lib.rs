@@ -2,6 +2,7 @@ pub mod adblock;
 pub mod agent;
 pub mod commands;
 pub mod engine;
+pub mod instance;
 pub mod model;
 pub mod perf;
 pub mod profile;

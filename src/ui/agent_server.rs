@@ -14,7 +14,7 @@ use crate::agent::protocol::{Reply, ReplyLine, Request, encode_line};
 use crate::agent::tools::parse_call;
 
 fn paths() -> AgentPaths {
-    agent_paths(&crate::agent::auth::runtime_dir())
+    agent_paths(&crate::agent::auth::runtime_dir(), crate::instance::name().as_deref())
 }
 
 /// Starts listening; the socket and token are removed when the app shuts down.

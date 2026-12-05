@@ -1,7 +1,5 @@
 use adw::prelude::*;
 
-const APP_ID: &str = "app.cesar.Cesar";
-
 /// Records `perf::mark_first_frame` after the window's first paint, then lets go.
 fn watch_first_frame(window: &adw::ApplicationWindow) {
     window.connect_realize(|w| {
@@ -20,7 +18,8 @@ fn watch_first_frame(window: &adw::ApplicationWindow) {
 
 fn main() -> gtk::glib::ExitCode {
     cesar::perf::mark_start();
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    let app_id = cesar::instance::app_id(cesar::instance::name().as_deref());
+    let app = adw::Application::builder().application_id(app_id).build();
     // Agents (cesar-mcp) reach the running app through this socket.
     app.connect_startup(cesar::ui::agent_server::start);
     app.connect_activate(|app| {

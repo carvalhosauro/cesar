@@ -11,7 +11,12 @@ BIN = os.path.join(TARGET, PROFILE, "cesar")
 MCP = os.path.join(TARGET, PROFILE, "cesar-mcp")
 WORK = os.path.expanduser("~/.cache/cesar-bench/run")
 DATA, CACHE = f"{WORK}/data", f"{WORK}/cache"
-SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid()), "cesar", "agent.sock")
+# A separate Cesar instance (own app id and agent socket): the browser in daily use can
+# stay open. cesar-mcp, started by agent-call.py, inherits it.
+INSTANCE = "bench"
+os.environ["CESAR_INSTANCE"] = INSTANCE
+APP_ID = f"app.cesar.Cesar.{INSTANCE}"
+SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid()), f"cesar-{INSTANCE}", "agent.sock")
 HZ = os.sysconf("SC_CLK_TCK")
 FIXTURES = os.path.join(ROOT, "scripts", "fixtures")
 VIDEO = os.path.join(FIXTURES, "video-480p-vp9.webm")  # generated, git-ignored
@@ -63,14 +68,21 @@ def perf_stats(reset=False):
 
 
 def running():
-    return subprocess.run(["pgrep", "-x", "cesar"], capture_output=True).returncode == 0
+    """A benchmark instance already answers on its socket (leftover of a killed run)."""
+    import socket
+    with socket.socket(socket.AF_UNIX) as s:
+        try:
+            s.connect(SOCK)
+            return True
+        except OSError:
+            return False
 
 
 def start(extra_env=None):
     """Starts Cesar with fresh sessions (the downloaded filter lists are kept). Returns
     (process, seconds until the agent socket exists)."""
     if running():
-        raise SystemExit("Feche o Cesar antes do benchmark (o app é instância única).")
+        raise SystemExit("Já há um Cesar de benchmark rodando (instância 'bench'); feche-o antes.")
     for d in (f"{DATA}/cesar/profiles", f"{CACHE}/cesar/profiles"):
         shutil.rmtree(d, ignore_errors=True)
     env = dict(os.environ, XDG_DATA_HOME=DATA, XDG_CACHE_HOME=CACHE, CESAR_AGENT_ALLOW_FILE="1")
@@ -205,7 +217,7 @@ def show_agent_window():
     for _ in range(4):
         if run_js("document.visibilityState") == "visible":
             return True
-        subprocess.run(["gdbus", "call", "--session", "--dest", "app.cesar.Cesar", "--object-path", "/app/cesar/Cesar",
+        subprocess.run(["gdbus", "call", "--session", "--dest", APP_ID, "--object-path", "/" + APP_ID.replace(".", "/"),
                         "--method", "org.gtk.Actions.Activate", "show-agent", "[]", "{}"], capture_output=True)
         time.sleep(1)
         n = subprocess.run(["qdbus-qt6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.loadScript", script, "cesar-bench-raise"],

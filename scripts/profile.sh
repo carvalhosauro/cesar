@@ -25,8 +25,15 @@ python3 scripts/bench.py --no-build "$scenario" --label "profile-$scenario" > /d
 bench=$!
 
 # Wait for the page to be up: the scenario's first seconds are startup and loading.
+# The benchmark's Cesar is the one started with CESAR_INSTANCE=bench (not the browser in use).
+bench_pid() {
+  local p
+  for p in $(pgrep -x cesar); do
+    tr '\0' '\n' < "/proc/$p/environ" 2> /dev/null | grep -qx 'CESAR_INSTANCE=bench' && { echo "$p"; return; }
+  done
+}
 for _ in $(seq 100); do
-  pid=$(pgrep -x cesar || true)
+  pid=$(bench_pid || true)
   [[ -n "$pid" ]] && break
   sleep 0.1
 done
