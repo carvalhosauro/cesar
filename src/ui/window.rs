@@ -458,6 +458,11 @@ fn handle(inner: &Shared, action: SidebarAction) {
                 v.go_forward();
             }
         }
+        SidebarAction::Move(id, place) => {
+            if inner.sidebar.borrow_mut().move_tab(id, place) {
+                toast(inner, "Aba movida");
+            }
+        }
         SidebarAction::ContextMenu(target, x, y) => {
             show_menu(inner, target, x, y);
             return;

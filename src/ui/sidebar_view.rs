@@ -10,7 +10,7 @@ use super::metrics::*;
 use super::panel_icon::PanelIcon;
 use super::squircle_bin::SquircleBin;
 use super::width_clip::WidthClip;
-use crate::model::{Folder, FolderId, Sidebar, Tab, TabId};
+use crate::model::{Folder, FolderId, Place, Sidebar, Tab, TabId};
 
 /// What a right-click was on.
 #[derive(Clone, Copy)]
@@ -23,6 +23,8 @@ pub enum MenuTarget {
 pub enum SidebarAction {
     /// Right-click; coordinates are relative to the sidebar widget.
     ContextMenu(MenuTarget, f64, f64),
+    /// A tab dragged and dropped onto `Place`.
+    Move(TabId, Place),
     Activate(TabId),
     Close(TabId),
     Pin(TabId),
@@ -240,6 +242,57 @@ impl SidebarView {
         anim.play();
     }
 
+    /// Makes `widget` draggable, carrying the tab id.
+    fn drag_source(&self, widget: &impl IsA<gtk::Widget>, id: TabId) {
+        let source = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();
+        source.connect_prepare(move |_, _, _| Some(gdk::ContentProvider::for_value(&id.0.to_value())));
+        let w = widget.as_ref().downgrade();
+        source.connect_drag_begin(move |src, _| {
+            if let Some(w) = w.upgrade() {
+                src.set_icon(Some(&gtk::WidgetPaintable::new(Some(&w))), 0, 0);
+            }
+        });
+        widget.add_controller(source);
+    }
+
+    /// Accepts a dropped tab on `widget` and reports it as moving to `place`.
+    fn drop_target(&self, widget: &impl IsA<gtk::Widget>, place: Place) {
+        let target = gtk::DropTarget::new(u64::static_type(), gdk::DragAction::MOVE);
+        let on = self.on_action.clone();
+        target.connect_drop(move |_, value, _, _| match value.get::<u64>() {
+            Ok(id) => {
+                on(SidebarAction::Move(TabId(id), place));
+                true
+            }
+            Err(_) => false,
+        });
+        // Drop indicator: accent squircle border (CSS can't draw on SquircleBin), else CSS.
+        let saved: Rc<std::cell::Cell<Option<(gdk::RGBA, f32)>>> = Rc::new(std::cell::Cell::new(None));
+        let (w, keep) = (widget.as_ref().downgrade(), saved.clone());
+        target.connect_enter(move |_, _, _| {
+            if let Some(w) = w.upgrade() {
+                match w.downcast_ref::<SquircleBin>() {
+                    Some(b) => {
+                        keep.set(b.border());
+                        b.set_border(Some((accent(), 1.5)));
+                    }
+                    None => w.add_css_class("drop-target"),
+                }
+            }
+            gdk::DragAction::MOVE
+        });
+        let w = widget.as_ref().downgrade();
+        target.connect_leave(move |_| {
+            if let Some(w) = w.upgrade() {
+                match w.downcast_ref::<SquircleBin>() {
+                    Some(b) => b.set_border(saved.get()),
+                    None => w.remove_css_class("drop-target"),
+                }
+            }
+        });
+        widget.add_controller(target);
+    }
+
     /// Reports right-clicks on `widget` as `SidebarAction::ContextMenu`.
     fn on_right_click(&self, widget: &impl IsA<gtk::Widget>, target: MenuTarget) {
         let gesture = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
@@ -336,9 +389,9 @@ impl SidebarView {
         };
         self.new_tab_widget.replace(Some(new_tab.clone()));
         list.append(&new_tab);
-        for &id in s.loose() {
+        for (i, &id) in s.loose().iter().enumerate() {
             if let Some(tab) = s.tab(id) {
-                list.append(&self.tab_row(tab, active == Some(id), folded, icons));
+                list.append(&self.tab_row(tab, active == Some(id), folded, icons, Place::Loose(i)));
             }
         }
         let scroller = gtk::ScrolledWindow::builder()
@@ -412,6 +465,7 @@ impl SidebarView {
                     .css_classes(["pins-empty"])
                     .build(),
             ));
+            self.drop_target(&bin, Place::Pin(0));
             return bin.upcast();
         }
         let grid = gtk::Grid::builder()
@@ -448,6 +502,8 @@ impl SidebarView {
             emit(&self.on_action, &unpin, move || SidebarAction::Unpin(id));
             overlay.add_overlay(&unpin);
             self.on_right_click(&overlay, MenuTarget::Pin(id));
+            self.drag_source(&overlay, id);
+            self.drop_target(&overlay, Place::Pin(i));
             grid.attach(&overlay, i as i32 % cols, i as i32 / cols, 1, 1);
         }
         // Keep the grid at `cols` columns even when the last row is not full.
@@ -516,6 +572,7 @@ impl SidebarView {
         let bin = hover_bin(ROW_RADIUS, None);
         bin.set_child(Some(&button));
         self.on_right_click(&bin, MenuTarget::Folder(id));
+        self.drop_target(&bin, Place::Folder(id, f.tabs.len()));
         col.append(&bin);
         if !folded {
             let tabs = gtk::Box::builder()
@@ -524,9 +581,9 @@ impl SidebarView {
                 .margin_start(16)
                 .margin_top(2)
                 .build();
-            for &tid in &f.tabs {
+            for (j, &tid) in f.tabs.iter().enumerate() {
                 if let Some(tab) = s.tab(tid) {
-                    tabs.append(&self.tab_row(tab, active == Some(tid), folded, icons));
+                    tabs.append(&self.tab_row(tab, active == Some(tid), folded, icons, Place::Folder(f.id, j)));
                 }
             }
             if f.tabs.is_empty() {
@@ -754,7 +811,8 @@ impl SidebarView {
         row.upcast()
     }
 
-    fn tab_row(&self, tab: &Tab, is_active: bool, folded: bool, icons: &Icons) -> gtk::Widget {
+    /// `place` is where this row sits: a tab dropped on it goes there.
+    fn tab_row(&self, tab: &Tab, is_active: bool, folded: bool, icons: &Icons, place: Place) -> gtk::Widget {
         let id = tab.id;
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -815,6 +873,8 @@ impl SidebarView {
         let bin = hover_bin(ROW_RADIUS, if is_active { Some(selected_bg()) } else { None });
         bin.set_child(Some(&row));
         self.on_right_click(&bin, MenuTarget::Tab(id));
+        self.drag_source(&bin, id);
+        self.drop_target(&bin, place);
         bin.upcast()
     }
 }
