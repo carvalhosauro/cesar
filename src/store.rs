@@ -343,7 +343,7 @@ impl Store {
 }
 
 fn backup_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut name = path.file_name().map_or_default(|n| n.to_os_string());
     name.push(".bak");
     path.with_file_name(name)
 }

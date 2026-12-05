@@ -1091,8 +1091,7 @@ fn palette_items(inner: &Shared, mode: PaletteMode, query: &str) -> Vec<PaletteI
                     let (t, u) = titles
                         .iter()
                         .find(|(i, _, _)| *i == id)
-                        .map(|(_, t, u)| (t.clone(), u.clone()))
-                        .unwrap_or_default();
+                        .map_or_default(|(_, t, u)| (t.clone(), u.clone()));
                     (
                         t,
                         host_of_url(&u),
@@ -1759,11 +1758,7 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
     let weak = Rc::downgrade(inner);
     view.connect_create(move |opener, action| {
         let inner = weak.upgrade()?;
-        let uri = action
-            .request()
-            .and_then(|r| r.uri())
-            .map(|u| u.to_string())
-            .unwrap_or_default();
+        let uri = action.request().and_then(|r| r.uri()).map_or_default(|u| u.to_string());
         let id = inner.sidebar.borrow_mut().new_tab(&uri);
         let related = inner.engine.borrow().factory().create_related(opener);
         inner.engine.borrow_mut().adopt(id, related.clone());
@@ -1817,7 +1812,7 @@ fn record_visit(inner: &Shared, view: &webkit6::WebView) {
     if !(uri.starts_with("http://") || uri.starts_with("https://")) {
         return;
     }
-    let title = view.title().map(|t| t.to_string()).unwrap_or_default();
+    let title = view.title().map_or_default(|t| t.to_string());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
@@ -1956,7 +1951,7 @@ fn render_sidebar(inner: &Shared) {
 
 thread_local! {
     /// The open agent window, if any.
-    static AGENT_WINDOW: RefCell<std::rc::Weak<Inner>> = RefCell::new(std::rc::Weak::new());
+    static AGENT_WINDOW: RefCell<std::rc::Weak<Inner>> = const { RefCell::new(std::rc::Weak::new()) };
 }
 
 /// Exactly one reply per tool call: `send` consumes it, and dropping it unsent (the
@@ -2110,13 +2105,13 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
         }
         Call::ReadPage { tab, interactive_only } => with_page(&inner, tab, done, move |_, view, done| {
             page_call(&view, &format!("__cesar.snapshot({interactive_only})"), move |r| {
-                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())))
-            })
+                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())));
+            });
         }),
         Call::GetText { tab } => with_page(&inner, tab, done, |_, view, done| {
             page_call(&view, "__cesar.text()", move |r| {
-                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())))
-            })
+                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())));
+            });
         }),
         Call::Screenshot { tab } => with_page(&inner, tab, done, |_, view, done| {
             // The virtual cursor stays out of the agent's picture.
@@ -2125,13 +2120,10 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
         }),
         Call::Click { tab, r#ref } => with_page(&inner, tab, done, move |inner, view, done| {
             point_then(inner, view, Some(r#ref), done, move |inner, view, done| {
-                act(
-                    inner,
-                    view,
-                    done,
-                    move |force: &str| format!("__cesar.click({ref}, {force})", ref = r#ref),
-                )
-            })
+                act(inner, view, done, move |force: &str| {
+                    format!("__cesar.click({ref}, {force})")
+                });
+            });
         }),
         Call::Type {
             tab,
@@ -2141,25 +2133,22 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
         } => with_page(&inner, tab, done, move |inner, view, done| {
             let text = serde_json::to_string(&text).expect("string");
             point_then(inner, view, Some(r#ref), done, move |inner, view, done| {
-                act(
-                    inner,
-                    view,
-                    done,
-                    move |force: &str| format!("__cesar.type({ref}, {text}, {submit}, {force})", ref = r#ref),
-                )
-            })
+                act(inner, view, done, move |force: &str| {
+                    format!("__cesar.type({ref}, {text}, {submit}, {force})")
+                });
+            });
         }),
         Call::PressKey { tab, key } => with_page(&inner, tab, done, move |inner, view, done| {
             let key = serde_json::to_string(&key).expect("string");
             act(inner, view, done, move |force: &str| {
                 format!("__cesar.key({key}, {force})")
-            })
+            });
         }),
         Call::Scroll { tab, r#ref, dy } => with_page(&inner, tab, done, move |_, view, done| {
             let r = r#ref.map_or("null".to_string(), |n| n.to_string());
             page_call(&view, &format!("__cesar.scroll({r}, {dy})"), move |r| {
-                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.to_string())))
-            })
+                done.send(r.map_or_else(Reply::Err, |v| text_reply(v.to_string())));
+            });
         }),
         Call::RunJs { tab, code } => with_page(&inner, tab, done, move |_, view, done| {
             view.evaluate_javascript(&code, None, None, None::<&gtk::gio::Cancellable>, move |r| {
@@ -2167,8 +2156,8 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
                     Ok(v) if v.is_undefined() => text_reply("undefined"),
                     Ok(v) => text_reply(v.to_json(0).map_or_else(|| v.to_str().to_string(), |j| j.to_string())),
                     Err(e) => Reply::Err(format!("erro de JavaScript: {}", e.message())),
-                })
-            })
+                });
+            });
         }),
         Call::Console { tab, clear } => with_page(&inner, tab, done, move |_, view, done| {
             let script = if clear {
@@ -2180,16 +2169,15 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, reply: Box<dyn 
                 done.send(match r {
                     Ok(v) => text_reply(v.to_str().to_string()),
                     Err(e) => Reply::Err(e.message().to_string()),
-                })
-            })
+                });
+            });
         }),
         Call::Network { tab, clear } => match agent_tab(&inner, tab) {
             Ok(id) => {
                 let mut log = inner.net_log.borrow_mut();
                 let entries: Vec<serde_json::Value> = log
                     .get(&id)
-                    .map(|q| q.iter().map(|(_, v)| v.clone()).collect())
-                    .unwrap_or_default();
+                    .map_or_default(|q| q.iter().map(|(_, v)| v.clone()).collect());
                 if clear {
                     log.remove(&id);
                 }
@@ -2249,8 +2237,8 @@ fn update_agent_chrome(inner: &Shared) {
 fn page_summary(id: TabId, view: &webkit6::WebView) -> String {
     serde_json::json!({
         "tab": id.0,
-        "url": view.uri().map(|u| u.to_string()).unwrap_or_default(),
-        "title": view.title().map(|t| t.to_string()).unwrap_or_default(),
+        "url": view.uri().map_or_default(|u| u.to_string()),
+        "title": view.title().map_or_default(|t| t.to_string()),
     })
     .to_string()
 }
@@ -2350,7 +2338,7 @@ fn page_call(view: &webkit6::WebView, expr: &str, cb: impl FnOnce(Result<serde_j
                     serde_json::from_str(&text).map_err(|e| format!("resposta inválida da página: {e}"))
                 }
                 Err(e) => Err(e.message().to_string()),
-            })
+            });
         },
     );
 }
@@ -2493,8 +2481,8 @@ fn log_requests(inner: &Shared, id: TabId, view: &webkit6::WebView) {
         let n = seq.get() + 1;
         seq.set(n);
         let entry = serde_json::json!({
-            "method": request.http_method().map(|m| m.to_string()).unwrap_or_else(|| "GET".into()),
-            "url": request.uri().map(|u| u.to_string()).unwrap_or_default(),
+            "method": request.http_method().map_or_else(|| "GET".into(), |m| m.to_string()),
+            "url": request.uri().map_or_default(|u| u.to_string()),
             "status": null,
             "type": null,
         });
@@ -2568,7 +2556,7 @@ fn screenshot(view: webkit6::WebView, done: Done) {
                     png_base64: crate::agent::base64::encode(&texture.save_to_png_bytes()),
                 }]),
                 Err(e) => Reply::Err(format!("screenshot falhou: {e}")),
-            })
+            });
         },
     );
 }

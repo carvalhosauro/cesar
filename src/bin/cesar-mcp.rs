@@ -63,7 +63,7 @@ fn main() {
                 call_response(id, forward(next_id, &call_name, args))
             }
         };
-        if writeln!(stdout, "{out}").and_then(|_| stdout.flush()).is_err() {
+        if writeln!(stdout, "{out}").and_then(|()| stdout.flush()).is_err() {
             break;
         }
     }

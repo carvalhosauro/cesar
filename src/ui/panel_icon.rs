@@ -47,7 +47,7 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
             let color = obj.color();
-            let (w, h) = (obj.width() as f64, obj.height() as f64);
+            let (w, h) = (f64::from(obj.width()), f64::from(obj.height()));
             let (bw, bh) = (14.0, 12.0);
             let (ox, oy) = ((w - bw) / 2.0, (h - bh) / 2.0);
             snapshot.save();

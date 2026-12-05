@@ -162,8 +162,7 @@ fn favicon(tab: &Tab, size: i32, letter_class: &str, icon: Option<&gdk::Texture>
         .trim_start_matches("www.")
         .chars()
         .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_else(|| "·".into());
+        .map_or_else(|| "·".into(), |c| c.to_uppercase().to_string());
     let tile = SquircleBin::new(if size > 16 { 6.0 } else { FAVICON_RADIUS });
     tile.set_background(Some(tile_color(&host)));
     tile.set_size_request(size, size);
@@ -372,7 +371,7 @@ impl SidebarView {
             if let (Some(root), Some(source)) = (root.upgrade(), source.upgrade())
                 && let Some(p) = source.compute_point(&root, &gtk::graphene::Point::new(x as f32, y as f32))
             {
-                on(SidebarAction::ContextMenu(target, p.x() as f64, p.y() as f64));
+                on(SidebarAction::ContextMenu(target, f64::from(p.x()), f64::from(p.y())));
             }
         });
         widget.add_controller(gesture);
@@ -387,7 +386,7 @@ impl SidebarView {
                 c.set_width_request(v.round() as i32);
             }
         });
-        let anim = adw::TimedAnimation::new(&self.clip, from as f64, to as f64, FOLD_ANIMATION_MS, target);
+        let anim = adw::TimedAnimation::new(&self.clip, f64::from(from), f64::from(to), FOLD_ANIMATION_MS, target);
         anim.set_easing(adw::Easing::EaseOutCubic);
         anim.connect_done(move |_| on_done());
         anim.play();
@@ -1021,7 +1020,7 @@ impl SidebarView {
         middle.connect_released(move |g, _, x, y| {
             let inside = g
                 .widget()
-                .is_some_and(|w| x >= 0.0 && y >= 0.0 && x < w.width() as f64 && y < w.height() as f64);
+                .is_some_and(|w| x >= 0.0 && y >= 0.0 && x < f64::from(w.width()) && y < f64::from(w.height()));
             if inside {
                 g.set_state(gtk::EventSequenceState::Claimed);
                 on(SidebarAction::Close(id));
@@ -1048,7 +1047,12 @@ impl SidebarView {
             ms
         };
         // Resumes where the previous render left off.
-        let resume = |total: u32| ((elapsed as f64 / total as f64).min(1.0), total.saturating_sub(elapsed));
+        let resume = |total: u32| {
+            (
+                (f64::from(elapsed) / f64::from(total)).min(1.0),
+                total.saturating_sub(elapsed),
+            )
+        };
         let play = |widget: &gtk::Widget, from: f64, ms: u32, easing: adw::Easing, f: Box<dyn Fn(f64)>| {
             let a = adw::TimedAnimation::new(widget, from, 1.0, ms.max(1), adw::CallbackAnimationTarget::new(f));
             a.set_easing(easing);

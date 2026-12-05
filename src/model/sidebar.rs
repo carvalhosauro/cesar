@@ -671,7 +671,7 @@ mod tests {
         let t = |id| Tab {
             id: TabId(id),
             url: "u".into(),
-            title: "".into(),
+            title: String::new(),
         };
         let s = Sidebar::from_parts(vec![t(1), t(2)], vec![TabId(1)], vec![], vec![TabId(2)], Some(TabId(2)));
         assert_eq!(s.recent_order(), vec![TabId(2), TabId(1)]);
@@ -826,7 +826,7 @@ mod tests {
         let t = Tab {
             id: TabId(7),
             url: "u".into(),
-            title: "".into(),
+            title: String::new(),
         };
         let mut s = Sidebar::from_parts(vec![t], vec![], vec![], vec![TabId(7)], Some(TabId(7)));
         assert_eq!(s.new_tab("x"), TabId(8));

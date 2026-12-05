@@ -25,7 +25,7 @@ pub fn to_gsk_path(segs: &[Seg]) -> gsk::Path {
                 p.y as f32,
             ),
             Seg::ArcTo { radius, to } => {
-                b.svg_arc_to(radius as f32, radius as f32, 0.0, false, true, to.x as f32, to.y as f32)
+                b.svg_arc_to(radius as f32, radius as f32, 0.0, false, true, to.x as f32, to.y as f32);
             }
         }
     }
@@ -80,7 +80,7 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
-            let (w, h) = (obj.width() as f64, obj.height() as f64);
+            let (w, h) = (f64::from(obj.width()), f64::from(obj.height()));
             if w <= 0.0 || h <= 0.0 {
                 return;
             }
