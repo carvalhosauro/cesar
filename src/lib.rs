@@ -2,6 +2,7 @@ pub mod adblock;
 pub mod engine;
 pub mod model;
 pub mod profile;
+pub mod search;
 pub mod sleep;
 pub mod store;
 pub mod ui;
