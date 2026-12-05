@@ -183,6 +183,12 @@ impl ProfileMenu {
         menu
     }
 
+    /// Detaches the popover from its button (window teardown).
+    pub fn destroy(&self) {
+        self.popover.popdown();
+        self.popover.unparent();
+    }
+
     pub fn is_open(&self) -> bool {
         self.state.open.get()
     }

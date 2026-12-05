@@ -83,28 +83,34 @@ impl Profiles {
         }
     }
 
-    /// Reads the list; a missing file gives the default set, an unreadable one is moved
-    /// to `<name>.bak` first.
+    /// Reads the list. A missing file gives the default set; a file that cannot be read
+    /// or parsed is moved to `<name>.bak` first (never overwritten in place).
     pub fn load(path: &Path) -> Profiles {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return Self::default_set();
+        let parsed = match std::fs::read(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default_set(),
+            Err(_) => None,
+            Ok(bytes) => String::from_utf8(bytes)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Profiles>(&text).ok())
+                .filter(|p| !p.list.is_empty()),
         };
-        match serde_json::from_str::<Profiles>(&text) {
-            Ok(p) if !p.list.is_empty() => p,
-            _ => {
-                let mut bak = path.as_os_str().to_owned();
-                bak.push(".bak");
-                let _ = std::fs::rename(path, bak);
-                Self::default_set()
-            }
-        }
+        parsed.unwrap_or_else(|| {
+            let mut bak = path.as_os_str().to_owned();
+            bak.push(".bak");
+            let _ = std::fs::rename(path, bak);
+            Self::default_set()
+        })
     }
 
+    /// Writes atomically (temp file + rename), so a crash never leaves a half-written list.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, serde_json::to_string_pretty(self).expect("profiles serialize"))
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self).expect("profiles serialize"))?;
+        std::fs::rename(&tmp, path)
     }
 
     pub fn get(&self, id: &str) -> Option<&Profile> {
@@ -185,6 +191,31 @@ mod tests {
         let p = Profiles::load(&path);
         assert_eq!(p.list[0].id, "pessoal");
         assert!(dir.path().join("profiles.json.bak").exists());
+    }
+
+    #[test]
+    fn unreadable_file_is_kept_as_bak_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        std::fs::write(&path, [0xff, 0xfe, 0x00, 0x7b]).unwrap(); // not UTF-8
+        let p = Profiles::load(&path);
+        assert_eq!(p.list[0].id, "pessoal");
+        assert_eq!(
+            std::fs::read(dir.path().join("profiles.json.bak")).unwrap(),
+            [0xff, 0xfe, 0x00, 0x7b]
+        );
+    }
+
+    #[test]
+    fn save_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        Profiles::default_set().save(&path).unwrap();
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["profiles.json"]);
     }
 
     #[test]

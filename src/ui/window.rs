@@ -41,6 +41,8 @@ fn open_profile(id: &str) -> (crate::profile::ProfilePaths, Option<Store>, Sideb
     }
 }
 const EMPTY_PAGE: &str = "empty";
+/// Wait before deleting a removed profile's folders (its network session shuts down).
+const PROFILE_DELETE_DELAY_S: u32 = 3;
 const MIDDLE_BUTTON: u32 = 2;
 const HISTORY_PANEL_LIMIT: usize = 500;
 /// Icon name of the app (menu, panel launcher; hicolor `app.cesar.Cesar.png`).
@@ -77,6 +79,9 @@ fn empty_page() -> gtk::Widget {
 
 struct Inner {
     kind: WindowKind,
+    /// Bumped on every profile switch (and on close): async results started before it
+    /// (favicon lookups) are dropped instead of landing on the new profile's tabs.
+    generation: Cell<u64>,
     window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
     stack: gtk::Stack,
@@ -133,12 +138,32 @@ pub enum WindowKind {
 pub const INCOGNITO_CLASS: &str = "incognito";
 
 pub fn build_window(app: &adw::Application, kind: WindowKind) -> adw::ApplicationWindow {
+    build(app, kind, None)
+}
+
+/// Settings an incognito window takes from the window that opened it, so it never reads
+/// (or repairs) profiles.json nor downloads the ad-block lists again.
+struct Seed {
+    profile: Profile,
+    filter: Option<webkit6::UserContentFilter>,
+}
+
+fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::ApplicationWindow {
     let incognito = kind == WindowKind::Incognito;
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
     load_css();
 
     let profiles_path = profiles_file();
-    let profiles = Profiles::load(&profiles_path);
+    let (profiles, seed_filter) = match seed {
+        Some(seed) => (
+            Profiles {
+                last: seed.profile.id.clone(),
+                list: vec![seed.profile],
+            },
+            seed.filter,
+        ),
+        None => (Profiles::load(&profiles_path), None),
+    };
     let profile = profiles.get(&profiles.last).unwrap_or(&profiles.list[0]).clone();
     let (factory, store, restored) = if incognito {
         (WebKitFactory::ephemeral(), None, Sidebar::new())
@@ -255,6 +280,7 @@ pub fn build_window(app: &adw::Application, kind: WindowKind) -> adw::Applicatio
         });
         Inner {
             kind,
+            generation: Cell::new(0),
             profile_menu,
             profile_form,
             window: window.clone(),
@@ -308,14 +334,21 @@ pub fn build_window(app: &adw::Application, kind: WindowKind) -> adw::Applicatio
     }
     apply_accent(&inner);
     install_menu_actions(&inner);
-    let weak = Rc::downgrade(&inner);
-    let data_home = gtk::glib::user_data_dir().join("cesar");
-    let cache_home = gtk::glib::user_cache_dir().join("cesar");
-    crate::adblock::blocker::start(&data_home.join("filters"), &cache_home.join("filters"), move |filter| {
-        if let Some(inner) = weak.upgrade() {
-            apply_filter(&inner, filter);
+    match seed_filter {
+        Some(filter) => apply_filter(&inner, filter),
+        None if !incognito => {
+            let weak = Rc::downgrade(&inner);
+            let data_home = gtk::glib::user_data_dir().join("cesar");
+            let cache_home = gtk::glib::user_cache_dir().join("cesar");
+            crate::adblock::blocker::start(&data_home.join("filters"), &cache_home.join("filters"), move |filter| {
+                if let Some(inner) = weak.upgrade() {
+                    apply_filter(&inner, filter);
+                }
+            });
         }
-    });
+        // Opened before the lists were ready: no blocking in this window.
+        None => {}
+    }
     let weak = Rc::downgrade(&inner);
     gtk::glib::timeout_add_seconds_local(SLEEP_CHECK_SECONDS, move || match weak.upgrade() {
         Some(inner) => {
@@ -327,16 +360,40 @@ pub fn build_window(app: &adw::Application, kind: WindowKind) -> adw::Applicatio
     // The window owns this closure, and the closure owns the only strong reference to
     // `inner`: the app state lives exactly as long as the window. Every other callback
     // holds a weak reference.
-    let keep_alive = inner.clone();
+    // Closing releases it (`teardown`): other windows may keep the app running.
+    let keep_alive = RefCell::new(Some(inner.clone()));
     window.connect_close_request(move |_| {
-        save_now(&keep_alive);
+        if let Some(inner) = keep_alive.take() {
+            save_now(&inner);
+            teardown(&inner);
+        }
         gtk::glib::Propagation::Proceed
     });
     refresh(&inner);
     window
 }
 
+/// Frees what a closed window holds: its pages (an incognito window's logins and media
+/// end here), store, profile popover and colour CSS.
+fn teardown(inner: &Shared) {
+    inner.generation.set(inner.generation.get() + 1);
+    let open: Vec<TabId> = inner.engine.borrow().ids();
+    for tab in open {
+        drop_view(inner, tab);
+    }
+    inner.store.replace(None);
+    inner.profile_menu.destroy();
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_remove_provider_for_display(&display, &inner.accent_css);
+    }
+}
+
 fn load_css() {
+    // Display-wide: install once, not once per window.
+    thread_local!(static LOADED: Cell<bool> = const { Cell::new(false) });
+    if LOADED.with(|l| l.replace(true)) {
+        return;
+    }
     let provider = gtk::CssProvider::new();
     provider.load_from_string(include_str!("style.css"));
     if let Some(display) = gtk::gdk::Display::default() {
@@ -903,7 +960,7 @@ fn palette_items(inner: &Shared, mode: PaletteMode, query: &str) -> Vec<PaletteI
                 }
                 crate::search::SearchRow::Web { query, url } => (
                     format!("Pesquisar “{query}”"),
-                    "DuckDuckGo".to_string(),
+                    engine.label().to_string(),
                     None,
                     None,
                     PalettePick::Url(url),
@@ -1237,6 +1294,7 @@ fn switch_profile(inner: &Shared, id: &str) {
     }
     inner.palette.close();
     inner.history_panel.hide();
+    inner.generation.set(inner.generation.get() + 1);
     // Collect first: `drop_view` borrows the engine mutably.
     let open: Vec<TabId> = inner.engine.borrow().ids();
     for tab in open {
@@ -1296,7 +1354,11 @@ fn profile_pick(inner: &Shared, pick: ProfilePick) {
 /// A new incognito window each time (never reused).
 fn open_incognito(inner: &Shared) {
     if let Some(app) = inner.window.application().and_downcast::<adw::Application>() {
-        build_window(&app, WindowKind::Incognito).present();
+        let seed = Seed {
+            profile: inner.profile.borrow().clone(),
+            filter: inner.filter.borrow().clone(),
+        };
+        build(&app, WindowKind::Incognito, Some(seed)).present();
     }
 }
 
@@ -1310,6 +1372,11 @@ fn form_done(inner: &Shared, result: FormResult) {
                 id
             };
             if let Some(id) = id {
+                // A deleted profile with the same name may have left data behind: a new
+                // profile starts empty.
+                if let Ok(paths) = profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), &id) {
+                    remove_profile_dirs(&paths);
+                }
                 switch_profile(inner, &id);
                 toast_plain(inner, &format!("Perfil “{}” criado", v.name));
             }
@@ -1358,7 +1425,11 @@ fn form_done(inner: &Shared, result: FormResult) {
             };
             if deleted {
                 if let Ok(paths) = profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), &id) {
-                    remove_profile_dirs(&paths);
+                    // WebKit closes the old network session asynchronously and may still
+                    // flush cookies/storage: delete after it settles, off the UI thread.
+                    gtk::glib::timeout_add_seconds_local_once(PROFILE_DELETE_DELAY_S, move || {
+                        std::thread::spawn(move || remove_profile_dirs(&paths));
+                    });
                 }
                 toast_plain(inner, "Perfil apagado");
             }
@@ -1378,7 +1449,7 @@ fn apply_accent(inner: &Shared) {
         inner.sidebar_view.set_accent(rgba);
     }
     inner.accent_css.load_from_string(&format!(
-        "progressbar.load-bar > trough > progress {{ background-color: {color}; }}"
+        "window.cesar:not(.incognito) progressbar.load-bar > trough > progress {{ background-color: {color}; }}"
     ));
 }
 
@@ -1405,10 +1476,18 @@ fn sleep_idle_tabs(inner: &Shared) {
     }
 }
 
+/// The page is still the one shown for `id` in this window's current profile (a dropped
+/// view may emit late signals; tab ids repeat across profiles).
+fn owns(inner: &Shared, id: TabId, view: &webkit6::WebView) -> bool {
+    inner.engine.borrow().view(id) == Some(view)
+}
+
 fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
     let weak = Rc::downgrade(inner);
     view.connect_title_notify(move |v| {
-        if let Some(inner) = weak.upgrade() {
+        if let Some(inner) = weak.upgrade()
+            && owns(&inner, id, v)
+        {
             let changed = inner.sidebar.borrow_mut().set_title(id, &v.title().unwrap_or_default());
             if changed {
                 request_render(&inner);
@@ -1418,7 +1497,9 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
     });
     let weak = Rc::downgrade(inner);
     view.connect_uri_notify(move |v| {
-        if let Some(inner) = weak.upgrade() {
+        if let Some(inner) = weak.upgrade()
+            && owns(&inner, id, v)
+        {
             let changed = v.uri().is_some_and(|uri| inner.sidebar.borrow_mut().set_url(id, &uri));
             if changed {
                 forget_icon_if_site_changed(&inner, id, v.uri().and_then(|u| site_key(&u)));
@@ -1435,8 +1516,10 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
     // A page process that crashed or passed its memory limit: drop the view; the tab
     // reloads now if it is the active one, otherwise when it is shown again.
     let weak = Rc::downgrade(inner);
-    view.connect_web_process_terminated(move |_, reason| {
-        if let Some(inner) = weak.upgrade() {
+    view.connect_web_process_terminated(move |v, reason| {
+        if let Some(inner) = weak.upgrade()
+            && owns(&inner, id, v)
+        {
             gtk::glib::g_warning!("cesar", "page process of tab {} terminated: {reason:?}", id.0);
             drop_view(&inner, id);
             inner.last_used.borrow_mut().remove(&id);
@@ -1506,7 +1589,9 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
     });
     let weak = Rc::downgrade(inner);
     view.connect_favicon_notify(move |v| {
-        if let Some(inner) = weak.upgrade() {
+        if let Some(inner) = weak.upgrade()
+            && owns(&inner, id, v)
+        {
             let site = v.uri().and_then(|u| site_key(&u));
             match v.favicon() {
                 Some(texture) => {
@@ -1523,6 +1608,9 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
     let weak = Rc::downgrade(inner);
     view.connect_load_changed(move |v, event| {
         let Some(inner) = weak.upgrade() else { return };
+        if !owns(&inner, id, v) {
+            return;
+        }
         if event == webkit6::LoadEvent::Finished {
             record_visit(&inner, v);
         }
@@ -1621,11 +1709,14 @@ fn request_missing_icons(inner: &Shared) {
             .filter_map(|id| s.tab(id).map(|t| (id, t.url.clone())))
             .collect()
     };
+    let generation = inner.generation.get();
     for (id, url) in wanted {
         let weak = Rc::downgrade(inner);
         let url_for_site = url.clone();
         db.favicon(&url, None::<&gtk::gio::Cancellable>, move |result| {
-            if let (Some(inner), Ok(texture)) = (weak.upgrade(), result) {
+            if let (Some(inner), Ok(texture)) = (weak.upgrade(), result)
+                && inner.generation.get() == generation
+            {
                 inner.icons.borrow_mut().insert(id, texture);
                 inner.icon_sites.borrow_mut().insert(id, site_key(&url_for_site));
                 request_render(&inner);
