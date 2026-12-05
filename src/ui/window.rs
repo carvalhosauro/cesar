@@ -815,6 +815,7 @@ fn show_active(inner: &Shared) {
     if fresh {
         inner.stack.add_named(&view, Some(&format!("tab-{}", id.0)));
         connect_view(inner, id, &view);
+        apply_site_zoom(inner, &view, &url);
     }
     inner.stack.set_visible_child(&view);
     update_load_bar(inner);
@@ -874,6 +875,9 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
             let changed = v.uri().is_some_and(|uri| inner.sidebar.borrow_mut().set_url(id, &uri));
             if changed {
                 forget_icon_if_site_changed(&inner, id, v.uri().and_then(|u| site_key(&u)));
+                if let Some(uri) = v.uri() {
+                    apply_site_zoom(&inner, v, &uri);
+                }
             }
             if changed {
                 request_render(&inner);
@@ -968,14 +972,49 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
         }
     });
     let weak = Rc::downgrade(inner);
-    view.connect_load_changed(move |v, _| {
+    view.connect_load_changed(move |v, event| {
+        let Some(inner) = weak.upgrade() else { return };
+        if event == webkit6::LoadEvent::Finished {
+            record_visit(&inner, v);
+        }
         // Only the active tab's back/forward state is shown.
-        if let Some(inner) = weak.upgrade()
-            && active_view(&inner).as_ref() == Some(v)
-        {
+        if active_view(&inner).as_ref() == Some(v) {
             request_render(&inner);
         }
     });
+}
+
+/// Adds the page to the profile's history (http/https only).
+fn record_visit(inner: &Shared, view: &webkit6::WebView) {
+    let Some(uri) = view.uri() else { return };
+    if !(uri.starts_with("http://") || uri.starts_with("https://")) {
+        return;
+    }
+    let title = view.title().map(|t| t.to_string()).unwrap_or_default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    if let Some(store) = inner.store.borrow_mut().as_mut()
+        && let Err(e) = store.add_visit(&uri, &title, now)
+    {
+        gtk::glib::g_warning!("cesar", "cannot record visit: {e:?}");
+    }
+}
+
+/// Applies the zoom saved for the page's site (100% when none).
+fn apply_site_zoom(inner: &Shared, view: &webkit6::WebView, url: &str) {
+    let level = site_key(url)
+        .and_then(|site| {
+            inner
+                .store
+                .borrow()
+                .as_ref()
+                .and_then(|st| st.zoom_for(&site).ok().flatten())
+        })
+        .unwrap_or(1.0);
+    if (view.zoom_level() - level).abs() > 1e-9 {
+        view.set_zoom_level(level);
+    }
 }
 
 /// Folds or unfolds the sidebar with a width animation. Expanded content is shown while
