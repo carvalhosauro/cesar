@@ -1119,10 +1119,13 @@ fn show_active(inner: &Shared) {
 fn apply_filter(inner: &Shared, filter: webkit6::UserContentFilter) {
     let engine = inner.engine.borrow();
     engine.factory().set_filter(filter.clone());
+    let on = engine.factory().blocking();
     for id in engine.ids() {
         if let Some(ucm) = engine.view(id).and_then(|v| v.user_content_manager()) {
             ucm.remove_all_filters();
-            ucm.add_filter(&filter);
+            if on {
+                ucm.add_filter(&filter);
+            }
         }
     }
 }

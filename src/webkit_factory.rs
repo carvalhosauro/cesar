@@ -18,6 +18,7 @@ pub struct WebKitFactory {
     context: webkit6::WebContext,
     /// Content-blocker filter applied to every new page, once compiled.
     filter: std::cell::RefCell<Option<webkit6::UserContentFilter>>,
+    blocking: std::cell::Cell<bool>,
 }
 
 /// Web Inspector (elements, console, network, JS): F12 / Ctrl+Shift+I and
@@ -43,8 +44,16 @@ impl WebKitFactory {
                 gtk::glib::g_warning!("cesar", "cannot create {}: {e}", dir.display());
             }
         }
+        Self::with_session(webkit6::NetworkSession::new(paths.data.to_str(), paths.cache.to_str()))
+    }
+
+    /// Nothing written to disk (incognito window).
+    pub fn ephemeral() -> Self {
+        Self::with_session(webkit6::NetworkSession::new_ephemeral())
+    }
+
+    fn with_session(session: webkit6::NetworkSession) -> Self {
         webkit6::NetworkSession::set_memory_pressure_settings(&mut pressure(NETWORK_PROCESS_MEMORY_LIMIT_MB));
-        let session = webkit6::NetworkSession::new(paths.data.to_str(), paths.cache.to_str());
         let context = webkit6::WebContext::builder()
             .memory_pressure_settings(&pressure(WEB_PROCESS_MEMORY_LIMIT_MB))
             .build();
@@ -57,6 +66,25 @@ impl WebKitFactory {
             session,
             context,
             filter: std::cell::RefCell::new(None),
+            blocking: std::cell::Cell::new(true),
+        }
+    }
+
+    /// Whether new pages get the content blocker (profile setting "Desligado" = false).
+    pub fn set_blocking(&self, on: bool) {
+        self.blocking.set(on);
+    }
+
+    pub fn blocking(&self) -> bool {
+        self.blocking.get()
+    }
+
+    fn add_filter(&self, view: &webkit6::WebView) {
+        if !self.blocking.get() {
+            return;
+        }
+        if let (Some(filter), Some(ucm)) = (self.filter.borrow().as_ref(), view.user_content_manager()) {
+            ucm.add_filter(filter);
         }
     }
 
@@ -70,9 +98,7 @@ impl WebKitFactory {
     pub fn create_related(&self, parent: &webkit6::WebView) -> webkit6::WebView {
         let view = webkit6::WebView::builder().related_view(parent).build();
         enable_dev_tools(&view);
-        if let (Some(filter), Some(ucm)) = (self.filter.borrow().as_ref(), view.user_content_manager()) {
-            ucm.add_filter(filter);
-        }
+        self.add_filter(&view);
         view.set_hexpand(true);
         view.set_vexpand(true);
         view
@@ -93,9 +119,7 @@ impl ViewFactory for WebKitFactory {
             .web_context(&self.context)
             .build();
         enable_dev_tools(&view);
-        if let (Some(filter), Some(ucm)) = (self.filter.borrow().as_ref(), view.user_content_manager()) {
-            ucm.add_filter(filter);
-        }
+        self.add_filter(&view);
         view.set_hexpand(true);
         view.set_vexpand(true);
         view.load_uri(url);
