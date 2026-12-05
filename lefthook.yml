@@ -1,0 +1,39 @@
+# Git hooks. Install once with: lefthook install
+# pre-commit stays fast (seconds); the slower checks run on pre-push; CI runs everything.
+# Skip in an emergency with LEFTHOOK=0 git commit ... (CI still runs the same checks).
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: rustfmt
+      glob: "*.rs"
+      run: rustfmt --edition 2024 --check {staged_files}
+    - name: architecture
+      glob: "*.rs"
+      run: scripts/check-arch.sh
+    - name: file size
+      glob: "*.rs"
+      run: scripts/check-size.sh
+    - name: slop
+      run: scripts/check-slop.sh {staged_files}
+    - name: typos
+      run: typos --force-exclude {staged_files}
+    - name: secrets
+      run: |
+        if command -v gitleaks >/dev/null; then gitleaks git --staged --no-banner --redact
+        else echo "gitleaks not installed: secret scan skipped locally (CI runs it)"; fi
+
+commit-msg:
+  jobs:
+    - name: conventional commits
+      run: scripts/check-commit-msg.sh {1}
+
+pre-push:
+  parallel: false
+  jobs:
+    - name: clippy
+      run: cargo clippy --all-targets --locked -- -D warnings
+    - name: tests
+      run: cargo test --locked
+    - name: unused dependencies
+      run: cargo machete
