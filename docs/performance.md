@@ -6,6 +6,7 @@ O Cesar precisa ser leve, e isso se prova com números. Este documento reúne os
 
 | O quê | Comando | Tempo |
 |---|---|---|
+| **Portão de PR** (microbenchmarks + rápido + comparação com a `main` medida agora) | `scripts/perf-gate` | ~10 min no 1º do dia |
 | Benchmark rápido (só fixtures locais) | `python3 scripts/bench.py --quick --check` | ~2 min |
 | Benchmark completo, 3 execuções | `python3 scripts/bench.py --repeat 3 --label <rótulo> --check` | ~15 min |
 | 20 sites reais (pico, 90 s, 5 min, gravações no banco) | `python3 scripts/bench.py twenty` | ~7 min |
@@ -14,7 +15,8 @@ O Cesar precisa ser leve, e isso se prova com números. Este documento reúne os
 | Contadores do próprio app | ferramenta MCP `perf_stats` (ou `CESAR_PERF=1`) | — |
 
 **Antes de medir:**
-- Feche o Cesar: o app é instância única.
+- O benchmark roda numa instância separada (`CESAR_INSTANCE=bench`, app id e socket próprios): o Cesar do dia a dia pode ficar aberto. Mas não abra nem feche outro Cesar (ou app WebKit) durante uma medição: as bibliotecas compartilhadas dividem o PSS, e a memória medida muda ~30 MB sem mudança de código (`mem1`: 215 MB sozinho, 185 MB com outro Cesar aberto).
+- Compare só execuções da mesma sessão: entre dias a memória variou 5–10 % no mesmo binário. Por isso o `perf-gate` compila e mede a `main` na hora.
 - Para o `profile.sh`, rode uma vez `sudo sysctl kernel.perf_event_paranoid=1` (vale até reiniciar).
 - O `bench.py` compila com `--profile profiling` (release, mais as tabelas de linha).
 
@@ -70,7 +72,7 @@ Medições feitas antes deste plano, fora do repositório. Detalhes em `~/repo/m
 | `idle0.pss_mb` / `idle0.ui_mb` | 134,8 / 107,4 | — / ≤ 120 |
 | `idle0.cpu_pct` / `idle1.cpu_pct` | 0,03 / 0,03 | ≤ 0,5 |
 | `mem1.pss_mb` (página 97,8, interface 90,2) | 215,6 | ≤ 250 |
-| `render.render_p95_us` (50 abas, 153 redesenhos, todos completos) | **9360** | ≤ 2000 |
+| `render.render_p95_us` (50 abas, 153 redesenhos, todos completos) | **9360** | — (ver orçamentos atuais em `budgets.json`) |
 | `render.save_p95_us` | **76 766** | — |
 | `video.cpu_pct` / `video.ui_cpu_pct` (1 execução, fixture local) | 39,3 / **30,9** | ≤ 60 / ≤ 10 |
 

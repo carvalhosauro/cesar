@@ -26,7 +26,8 @@ O toolchain vem do `rust-toolchain.toml`. Se o shell exporta `RUSTUP_TOOLCHAIN`,
 | pre-push | lints | `cargo clippy --all-targets -- -D warnings` |
 | | testes | `cargo test` |
 | | deps não usadas | `cargo machete` |
-| CI (`ci.yml`) | fmt, clippy, testes, cargo-deny | |
+| antes do PR | performance (orçamentos + comparação com a `main`) | `scripts/perf-gate`, skill `cesar-perf`, `docs/performance.md` |
+| CI (`ci.yml`) | fmt, clippy, testes, cargo-deny, orçamentos headless (`tests/perf_micro.rs`) | |
 | CI (`quality.yml`) | scripts acima, commits, typos, machete, shellcheck, actionlint, zizmor, gitleaks, relatório de complexidade | |
 | CI (`deep-tests.yml`) | cobertura do núcleo ≥ 93%, mutantes nas linhas alteradas, duplicação ≤ 1% | `cargo llvm-cov`, `cargo mutants --in-diff`, `jscpd` |
 

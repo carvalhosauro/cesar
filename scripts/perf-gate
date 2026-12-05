@@ -63,6 +63,9 @@ def reference():
     cmd = ["cargo", "build", "-q", "--locked", "--profile", "profiling"]
     for c in profile:
         cmd += ["--config", c]
+    if not os.path.exists(os.path.join(tree, "src", "instance.rs")):
+        print(f"main ({base}) predates CESAR_INSTANCE: its Cesar cannot run beside the benchmark; comparison skipped")
+        return None
     subprocess.run(cmd, cwd=tree, check=True)
     env = dict(os.environ, CESAR_BENCH_TARGET=os.path.join(tree, "target"))
     run([sys.executable, "scripts/bench.py", "--quick", "--no-build", "--label", "main"], env=env)
