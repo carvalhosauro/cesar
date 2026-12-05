@@ -1,0 +1,256 @@
+//! The list of profiles (`profiles.json`): each profile has its own data directory,
+//! session, history and settings. One Space per profile.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::text::fold;
+use crate::url_input::SearchEngine;
+
+const MAX_ID_LEN: usize = 32;
+pub const DEFAULT_ID: &str = "pessoal";
+
+/// (hex, name) of the colours a profile can use.
+pub const COLORS: [(&str, &str); 6] = [
+    ("#0A84FF", "Azul"),
+    ("#FF9F0A", "Laranja"),
+    ("#30D158", "Verde"),
+    ("#FF375F", "Rosa"),
+    ("#64D2FF", "Ciano"),
+    ("#AC8E68", "Areia"),
+];
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum BlockLevel {
+    Standard,
+    Strict,
+    Off,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub engine: SearchEngine,
+    pub block: BlockLevel,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Profiles {
+    pub list: Vec<Profile>,
+    /// Profile opened last (reopened at startup).
+    pub last: String,
+}
+
+/// Directory-safe id from a name: folded, `[a-z0-9]` kept, runs of anything else → `-`.
+pub fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in fold(name).chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let trimmed: String = out.trim_matches('-').chars().take(MAX_ID_LEN).collect();
+    let trimmed = trimmed.trim_end_matches('-').to_string();
+    if trimmed.is_empty() { "perfil".into() } else { trimmed }
+}
+
+impl Profiles {
+    pub fn default_set() -> Profiles {
+        Profiles {
+            list: vec![Profile {
+                id: DEFAULT_ID.into(),
+                name: "Pessoal".into(),
+                color: COLORS[0].0.into(),
+                engine: SearchEngine::DuckDuckGo,
+                block: BlockLevel::Standard,
+            }],
+            last: DEFAULT_ID.into(),
+        }
+    }
+
+    /// Reads the list; a missing file gives the default set, an unreadable one is moved
+    /// to `<name>.bak` first.
+    pub fn load(path: &Path) -> Profiles {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Self::default_set();
+        };
+        match serde_json::from_str::<Profiles>(&text) {
+            Ok(p) if !p.list.is_empty() => p,
+            _ => {
+                let mut bak = path.as_os_str().to_owned();
+                bak.push(".bak");
+                let _ = std::fs::rename(path, bak);
+                Self::default_set()
+            }
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(self).expect("profiles serialize"))
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Profile> {
+        self.list.iter().find(|p| p.id == id)
+    }
+
+    /// Adds a profile; returns its id, or `None` for an empty name.
+    pub fn create(&mut self, name: &str, color: &str, engine: SearchEngine, block: BlockLevel) -> Option<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let base = slug(name);
+        let mut id = base.clone();
+        let mut n = 2;
+        while self.get(&id).is_some() {
+            let suffix = format!("-{n}");
+            id = format!("{}{}", &base[..base.len().min(MAX_ID_LEN - suffix.len())], suffix);
+            n += 1;
+        }
+        self.list.push(Profile {
+            id: id.clone(),
+            name: name.into(),
+            color: color.into(),
+            engine,
+            block,
+        });
+        Some(id)
+    }
+
+    pub fn update(&mut self, id: &str, name: &str, color: &str, engine: SearchEngine, block: BlockLevel) -> bool {
+        let name = name.trim();
+        match self.list.iter_mut().find(|p| p.id == id) {
+            Some(p) if !name.is_empty() => {
+                p.name = name.into();
+                p.color = color.into();
+                p.engine = engine;
+                p.block = block;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Removes a profile (never the last one). Returns the profile now active.
+    pub fn delete(&mut self, id: &str) -> Option<String> {
+        if self.list.len() <= 1 || self.get(id).is_none() {
+            return None;
+        }
+        self.list.retain(|p| p.id != id);
+        if self.last == id {
+            self.last = self.list[0].id.clone();
+        }
+        Some(self.last.clone())
+    }
+
+    /// Profiles whose name contains `query` (case and accents ignored).
+    pub fn search(&self, query: &str) -> Vec<&Profile> {
+        let q = fold(query.trim());
+        self.list.iter().filter(|p| fold(&p.name).contains(&q)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::url_input::SearchEngine;
+
+    #[test]
+    fn missing_or_corrupt_file_yields_default_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let p = Profiles::load(&path);
+        assert_eq!(p.list.len(), 1);
+        assert_eq!(p.list[0].id, "pessoal");
+        assert_eq!(p.last, "pessoal");
+        std::fs::write(&path, "{ not json").unwrap();
+        let p = Profiles::load(&path);
+        assert_eq!(p.list[0].id, "pessoal");
+        assert!(dir.path().join("profiles.json.bak").exists());
+    }
+
+    #[test]
+    fn roundtrip_save_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let mut p = Profiles::default_set();
+        let id = p
+            .create("Trabalho", "#FF9F0A", SearchEngine::Google, BlockLevel::Strict)
+            .unwrap();
+        p.last = id.clone();
+        p.save(&path).unwrap();
+        assert_eq!(Profiles::load(&path), p);
+    }
+
+    #[test]
+    fn ids_are_slugged_and_unique() {
+        let mut p = Profiles::default_set();
+        assert_eq!(
+            p.create(
+                "Trabalho Ágil",
+                "#30D158",
+                SearchEngine::DuckDuckGo,
+                BlockLevel::Standard
+            )
+            .unwrap(),
+            "trabalho-agil"
+        );
+        assert_eq!(
+            p.create("Trabalho", "#30D158", SearchEngine::DuckDuckGo, BlockLevel::Standard)
+                .unwrap(),
+            "trabalho"
+        );
+        assert_eq!(
+            p.create("Trabalho", "#30D158", SearchEngine::DuckDuckGo, BlockLevel::Standard)
+                .unwrap(),
+            "trabalho-2"
+        );
+        assert_eq!(slug("!!!"), "perfil");
+        assert!(slug(&"a".repeat(80)).len() <= 32);
+    }
+
+    #[test]
+    fn create_rejects_empty_name() {
+        let mut p = Profiles::default_set();
+        assert!(
+            p.create("   ", "#30D158", SearchEngine::DuckDuckGo, BlockLevel::Standard)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn delete_last_profile_is_refused() {
+        let mut p = Profiles::default_set();
+        assert!(p.delete("pessoal").is_none());
+        assert_eq!(p.list.len(), 1);
+    }
+
+    #[test]
+    fn delete_active_picks_another() {
+        let mut p = Profiles::default_set();
+        let t = p
+            .create("Trabalho", "#FF9F0A", SearchEngine::Google, BlockLevel::Standard)
+            .unwrap();
+        p.last = t.clone();
+        assert_eq!(p.delete(&t).as_deref(), Some("pessoal"));
+        assert_eq!(p.last, "pessoal");
+        assert!(p.get(&t).is_none());
+    }
+
+    #[test]
+    fn search_ignores_accents() {
+        let mut p = Profiles::default_set();
+        p.create("Faculdade Média", "#64D2FF", SearchEngine::Kagi, BlockLevel::Off)
+            .unwrap();
+        assert_eq!(p.search("media").len(), 1);
+        assert_eq!(p.search("").len(), 2);
+    }
+}

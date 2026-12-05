@@ -6,7 +6,7 @@ use url::{Url, form_urlencoded::byte_serialize};
 
 const DIRECT_SCHEMES: [&str; 4] = ["http", "https", "file", "about"];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SearchEngine {
     DuckDuckGo,
     Google,
