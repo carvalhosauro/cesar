@@ -69,6 +69,8 @@ struct Inner {
     save_source: RefCell<Option<gtk::glib::SourceId>>,
     /// The toast on screen; replaced (dismissed) when a newer undoable action happens.
     current_toast: RefCell<Option<adw::Toast>>,
+    /// The zoom toast while it is on screen: further zoom steps update its text in place.
+    zoom_toast: RefCell<Option<adw::Toast>>,
     /// A sidebar redraw is already queued for the next idle.
     render_pending: Cell<bool>,
     /// Favicons by tab, and tabs whose favicon was already asked from the database.
@@ -208,6 +210,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             store: RefCell::new(store),
             save_source: RefCell::new(None),
             current_toast: RefCell::new(None),
+            zoom_toast: RefCell::new(None),
             render_pending: Cell::new(false),
             icons: RefCell::new(Icons::new()),
             icons_requested: RefCell::new(std::collections::HashSet::new()),
@@ -362,6 +365,34 @@ fn install_shortcuts(inner: &Shared) {
         gtk::glib::Propagation::Stop
     });
     inner.window.add_controller(late);
+
+    // Ctrl+scroll zooms the page (caught before the page scrolls).
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(inner);
+    // Touchpads send many small deltas: one zoom step per full wheel notch (|Δ| ≥ 1).
+    let pending = Cell::new(0.0f64);
+    scroll.connect_scroll(move |c, _, dy| {
+        if !c.current_event_state().contains(gtk::gdk::ModifierType::CONTROL_MASK) || dy == 0.0 {
+            return gtk::glib::Propagation::Proceed;
+        }
+        let total = pending.get() + dy;
+        let step = if total <= -1.0 {
+            1
+        } else if total >= 1.0 {
+            -1
+        } else {
+            0
+        };
+        pending.set(if step == 0 { total } else { 0.0 });
+        if step != 0
+            && let Some(inner) = weak.upgrade()
+        {
+            zoom_active(&inner, step);
+        }
+        gtk::glib::Propagation::Stop
+    });
+    inner.window.add_controller(scroll);
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(inner);
@@ -891,7 +922,7 @@ fn zoom_active(inner: &Shared, dir: i32) {
     {
         let _ = store.set_zoom(&site, level);
     }
-    toast_plain(inner, &format!("Zoom {}%", crate::zoom::percent(level)));
+    show_zoom_toast(inner, level);
 }
 
 /// History panel (Ctrl+Y).
@@ -926,6 +957,28 @@ fn copy_active_url(inner: &Shared) {
         inner.window.clipboard().set_text(&url);
         toast_plain(inner, "Endereço copiado");
     }
+}
+
+/// "Zoom N%": updates the visible zoom toast in place instead of stacking a new one.
+fn show_zoom_toast(inner: &Shared, level: f64) {
+    let text = format!("Zoom {}%", crate::zoom::percent(level));
+    if let Some(t) = inner.zoom_toast.borrow().as_ref() {
+        t.set_title(&text);
+        return;
+    }
+    if let Some(old) = inner.current_toast.take() {
+        old.dismiss();
+    }
+    let t = adw::Toast::builder().title(&text).timeout(TOAST_SECONDS).build();
+    let weak = Rc::downgrade(inner);
+    t.connect_dismissed(move |_| {
+        if let Some(inner) = weak.upgrade() {
+            inner.zoom_toast.replace(None);
+        }
+    });
+    inner.toasts.add_toast(t.clone());
+    inner.current_toast.replace(Some(t.clone()));
+    inner.zoom_toast.replace(Some(t));
 }
 
 /// A toast without an undo button.
