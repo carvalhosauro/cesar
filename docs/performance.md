@@ -84,6 +84,17 @@ Medições feitas antes deste plano, fora do repositório. Detalhes em `~/repo/m
 
 A decodificação já é por hardware (`iHD_drv_video.so` no perfil, sem libvpx/dav1d); o custo restante do WebKit é o compositor e o JavaScript da página.
 
+## Fontes periódicas e animações contínuas
+
+Toda fonte que acorda o app sem ação do usuário tem dono e motivo. Parado, o Cesar fica em ~0,1 wakeup/s sem abas.
+
+| Fonte | Onde | Frequência | Por quê | Com a janela escondida |
+|---|---|---|---|---|
+| Checagem de sono das abas | `window.rs` (`SLEEP_CHECK_SECONDS`) | 1 a cada 30 s por janela | abas ociosas dormem por tempo, não só por evento | continua (é o que libera memória de janelas esquecidas) |
+| Salvamento da sessão e das visitas | `window/persist.rs` (`SAVE_DELAY_MS`) | uma vez, 4 s depois da primeira mudança | agrupa gravações | só quando algo muda |
+| Pulso do ponto do agente (`agent-pulse`, CSS infinito) | `style.css` | por quadro, só enquanto o agente trabalha numa aba | mostra que o agente está ativo | o GTK não anima widgets de janela não mapeada |
+| Timeouts do agente (confirmação, espera de carga, cursor) | `window/agent_ops*` | uma vez por chamada | — | — |
+
 ## Decisões
 
 | Decisão | Números | Commit |
