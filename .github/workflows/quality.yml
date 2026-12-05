@@ -1,0 +1,94 @@
+name: Quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guardrails:
+    name: guardrail scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: module boundaries
+        run: scripts/check-arch.sh
+      - name: file size ratchet
+        run: scripts/check-size.sh
+      - name: slop markers
+        run: scripts/check-slop.sh
+      - name: commit messages
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          fail=0
+          while read -r c; do
+            git log -1 --format=%B "$c" > "$RUNNER_TEMP/msg"
+            scripts/check-commit-msg.sh "$RUNNER_TEMP/msg" || fail=1
+          done < <(git rev-list --no-merges "$BASE..$HEAD")
+          exit "$fail"
+
+  lint-misc:
+    name: typos, unused deps, shell and workflow lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: typos,cargo-machete,zizmor
+      - name: typos
+        run: typos
+      - name: unused dependencies
+        run: cargo machete
+      - name: shellcheck
+        run: shellcheck scripts/*.sh
+      - name: actionlint
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: zizmor (workflow security)
+        run: zizmor --no-progress --offline .github/workflows
+
+  secrets:
+    name: gitleaks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: scan history
+        run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --no-banner --redact --verbose
+
+  complexity:
+    name: complexity report
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: rust-code-analysis-cli@0.0.25
+      - name: report
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'HEAD~1' }}
+        run: |
+          mapfile -t changed < <(git diff --name-only "$BASE" -- 'src/*.rs')
+          git ls-files -z 'src/*.rs' | while IFS= read -r -d '' f; do
+            rust-code-analysis-cli -m -O json -p "$f"
+            echo
+          done | python3 scripts/complexity-report.py 15 "${changed[@]}" >> "$GITHUB_STEP_SUMMARY"
