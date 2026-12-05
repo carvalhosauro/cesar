@@ -271,6 +271,11 @@ progressbar.load-bar > trough > progress {
   box-shadow: inset 0 2px 0 0 #0a84ff;
 }
 
+/* Folder icon in the profile colour (overridden per profile in window.rs). */
+.folder-icon {
+  color: #0a84ff;
+}
+
 /* Popovers that draw their own squircle card (and grow from their trigger). */
 popover.bare-popover > contents {
   background: none;

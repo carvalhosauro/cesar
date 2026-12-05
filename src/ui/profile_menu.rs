@@ -246,12 +246,13 @@ impl ProfileMenu {
 
     /// Opens the menu over `profiles`, `current` marked, search empty and focused.
     pub fn open(&self, profiles: &Profiles, current: &str) {
-        if self.state.open.replace(true) {
+        // Still shrinking away with a pick to deliver: let it finish, don't drop the pick.
+        if self.state.open.get() || self.state.pending.borrow().is_some() {
             return;
         }
+        self.state.open.set(true);
         self.state.profiles.replace(profiles.clone());
         self.state.current.replace(current.to_string());
-        self.state.pending.take();
         self.entry.set_text("");
         self.state.selected.set(0);
         self.refill();

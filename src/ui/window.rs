@@ -461,6 +461,9 @@ fn install_shortcuts(inner: &Shared) {
         let Some(inner) = weak.upgrade() else {
             return gtk::glib::Propagation::Proceed;
         };
+        if modal_open(&inner) {
+            return gtk::glib::Propagation::Proceed;
+        }
         let ctrl = state.contains(ModifierType::CONTROL_MASK);
         let alt = state.contains(ModifierType::ALT_MASK);
         let shift = state.contains(ModifierType::SHIFT_MASK);
@@ -493,6 +496,9 @@ fn install_shortcuts(inner: &Shared) {
         let Some(inner) = weak.upgrade() else {
             return gtk::glib::Propagation::Proceed;
         };
+        if modal_open(&inner) {
+            return gtk::glib::Propagation::Proceed;
+        }
         if !state.contains(ModifierType::CONTROL_MASK) {
             return gtk::glib::Propagation::Proceed;
         }
@@ -555,7 +561,15 @@ enum ActiveOp {
     Undo,
 }
 
+/// A dialog (profile form) is up: window shortcuts must not act on what is under it.
+fn modal_open(inner: &Shared) -> bool {
+    inner.profile_form.is_open()
+}
+
 fn handle_active(inner: &Shared, op: ActiveOp) {
+    if modal_open(inner) {
+        return;
+    }
     if let ActiveOp::Undo = op {
         undo(inner);
         return;
@@ -581,6 +595,10 @@ fn handle_active(inner: &Shared, op: ActiveOp) {
 }
 
 fn handle(inner: &Shared, action: SidebarAction) {
+    if modal_open(inner) {
+        return;
+    }
+    let incognito = inner.kind == WindowKind::Incognito;
     match action {
         SidebarAction::Activate(id) => {
             inner.sidebar.borrow_mut().activate(id);
@@ -591,6 +609,9 @@ fn handle(inner: &Shared, action: SidebarAction) {
                 toast(inner, "Aba fechada");
             }
         }
+        // Incognito keeps no pins or folders (spec §6.8).
+        SidebarAction::Pin(_) if incognito => return,
+        SidebarAction::Move(_, crate::model::Place::Pin(_) | crate::model::Place::Folder(..)) if incognito => return,
         SidebarAction::Pin(id) => {
             if inner.sidebar.borrow_mut().pin(id) {
                 toast(inner, "Aba fixada");
@@ -696,7 +717,9 @@ fn show_menu(inner: &Shared, target: MenuTarget, x: f64, y: f64) {
             let pinned = s.pins().contains(&id);
             let in_folder = s.folders().iter().any(|f| f.tabs.contains(&id));
             let top = gtk::gio::Menu::new();
-            if pinned {
+            if inner.kind == WindowKind::Incognito {
+                // No pins or folders here.
+            } else if pinned {
                 top.append_item(&menu_item("Desafixar", "cesar.unpin", v.clone(), Some("<Control>d")));
             } else {
                 top.append_item(&menu_item("Fixar", "cesar.pin", v.clone(), Some("<Control>d")));
@@ -1301,6 +1324,7 @@ fn switch_profile(inner: &Shared, id: &str) {
         drop_view(inner, tab);
     }
     let (paths, store, sidebar) = open_profile(&profile.id);
+    let store_failed = store.is_none();
     let factory = WebKitFactory::new(&paths);
     factory.set_blocking(profile.block != BlockLevel::Off);
     if let Some(f) = inner.filter.borrow().as_ref() {
@@ -1322,6 +1346,12 @@ fn switch_profile(inner: &Shared, id: &str) {
     }
     apply_accent(inner);
     refresh(inner);
+    if store_failed {
+        toast_plain(
+            inner,
+            "Não foi possível abrir os dados do perfil · abas e histórico não serão salvos",
+        );
+    }
 }
 
 fn profile_pick(inner: &Shared, pick: ProfilePick) {
@@ -1353,6 +1383,9 @@ fn profile_pick(inner: &Shared, pick: ProfilePick) {
 
 /// A new incognito window each time (never reused).
 fn open_incognito(inner: &Shared) {
+    if modal_open(inner) {
+        return;
+    }
     if let Some(app) = inner.window.application().and_downcast::<adw::Application>() {
         let seed = Seed {
             profile: inner.profile.borrow().clone(),
@@ -1388,6 +1421,10 @@ fn form_done(inner: &Shared, result: FormResult) {
                 let _ = profiles.save(&profiles_file());
                 ok.then(|| profiles.get(&id).cloned()).flatten()
             };
+            if updated.is_none() {
+                toast_plain(inner, "Não foi possível salvar o perfil");
+                return;
+            }
             if let Some(p) = updated.filter(|p| p.id == inner.profile.borrow().id) {
                 let blocking = p.block != BlockLevel::Off;
                 inner.profile.replace(p);
@@ -1449,7 +1486,9 @@ fn apply_accent(inner: &Shared) {
         inner.sidebar_view.set_accent(rgba);
     }
     inner.accent_css.load_from_string(&format!(
-        "window.cesar:not(.incognito) progressbar.load-bar > trough > progress {{ background-color: {color}; }}"
+        "window.cesar:not(.incognito) progressbar.load-bar > trough > progress {{ background-color: {color}; }}\n\
+         window.cesar:not(.incognito) .folder-icon {{ color: {color}; }}\n\
+         window.cesar:not(.incognito) .drop-target {{ box-shadow: inset 0 2px 0 0 {color}; }}"
     ));
 }
 
