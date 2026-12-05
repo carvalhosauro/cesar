@@ -86,6 +86,9 @@ struct Inner {
     kind: WindowKind,
     /// Agent window only: the "Claude está navegando" strip with Parar / questions.
     agent_bar: Option<AgentBar>,
+    /// Agent window only: recent requests per tab (`network` tool), each with a sequence
+    /// number so the response can fill in its status later.
+    net_log: RefCell<std::collections::HashMap<TabId, std::collections::VecDeque<(u64, serde_json::Value)>>>,
     /// Bumped on every profile switch (and on close): async results started before it
     /// (favicon lookups) are dropped instead of landing on the new profile's tabs.
     generation: Cell<u64>,
@@ -201,6 +204,15 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
         (WebKitFactory::new(&paths), store, restored)
     };
     factory.set_blocking(profile.block != BlockLevel::Off);
+    if agent {
+        factory.add_user_script(webkit6::UserScript::new(
+            AGENT_CONSOLE_JS,
+            webkit6::UserContentInjectedFrames::TopFrame,
+            webkit6::UserScriptInjectionTime::Start,
+            &[],
+            &[],
+        ));
+    }
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -324,6 +336,7 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
         Inner {
             kind,
             agent_bar: agent_bar.clone(),
+            net_log: RefCell::new(std::collections::HashMap::new()),
             generation: Cell::new(0),
             profile_menu,
             profile_form,
@@ -1579,6 +1592,9 @@ fn owns(inner: &Shared, id: TabId, view: &webkit6::WebView) -> bool {
 }
 
 fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
+    if inner.kind == WindowKind::Agent {
+        log_requests(inner, id, view);
+    }
     let weak = Rc::downgrade(inner);
     view.connect_title_notify(move |v| {
         if let Some(inner) = weak.upgrade()
@@ -2017,9 +2033,42 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
                 done(r.map_or_else(Reply::Err, |v| text_reply(v.to_string())))
             })
         }),
-        other => {
-            done(Reply::Err(format!("ainda não implementado: {other:?}")));
-        }
+        Call::RunJs { tab, code } => with_page(&inner, tab, done, move |_, view, done| {
+            view.evaluate_javascript(&code, None, None, None::<&gtk::gio::Cancellable>, move |r| {
+                done(match r {
+                    Ok(v) if v.is_undefined() => text_reply("undefined"),
+                    Ok(v) => text_reply(v.to_json(0).map_or_else(|| v.to_str().to_string(), |j| j.to_string())),
+                    Err(e) => Reply::Err(format!("erro de JavaScript: {}", e.message())),
+                })
+            })
+        }),
+        Call::Console { tab, clear } => with_page(&inner, tab, done, move |_, view, done| {
+            let script = if clear {
+                "JSON.stringify((window.__cesarConsole || []).splice(0))"
+            } else {
+                "JSON.stringify(window.__cesarConsole || [])"
+            };
+            view.evaluate_javascript(script, None, None, None::<&gtk::gio::Cancellable>, move |r| {
+                done(match r {
+                    Ok(v) => text_reply(v.to_str().to_string()),
+                    Err(e) => Reply::Err(e.message().to_string()),
+                })
+            })
+        }),
+        Call::Network { tab, clear } => match agent_tab(&inner, tab) {
+            Ok(id) => {
+                let mut log = inner.net_log.borrow_mut();
+                let entries: Vec<serde_json::Value> = log
+                    .get(&id)
+                    .map(|q| q.iter().map(|(_, v)| v.clone()).collect())
+                    .unwrap_or_default();
+                if clear {
+                    log.remove(&id);
+                }
+                done(text_reply(serde_json::Value::Array(entries).to_string()));
+            }
+            Err(e) => done(Reply::Err(e)),
+        },
     }
 }
 
@@ -2091,6 +2140,8 @@ fn wait_load(inner: &Shared, id: TabId, done: Done) {
 }
 
 const AGENT_WORLD: &str = "cesar-agent";
+const AGENT_CONSOLE_JS: &str = include_str!("agent_console.js");
+const AGENT_NET_LOG_MAX: usize = 300;
 const AGENT_PAGE_JS: &str = include_str!("agent_page.js");
 /// How long a Permitir/Negar question waits before counting as Negar.
 const AGENT_CONFIRM_SECONDS: u32 = 120;
@@ -2233,5 +2284,48 @@ fn guard_agent_downloads(inner: &Shared) {
         });
         let bar = bar.clone();
         gtk::glib::timeout_add_seconds_local_once(confirm_seconds(), move || bar.cancel_question(qid));
+    });
+}
+
+/// Records the tab's requests for the `network` tool (method, URL, then status/type).
+fn log_requests(inner: &Shared, id: TabId, view: &webkit6::WebView) {
+    let weak = Rc::downgrade(inner);
+    let seq = Rc::new(Cell::new(0u64));
+    view.connect_resource_load_started(move |_, resource, request| {
+        let Some(inner) = weak.upgrade() else { return };
+        let n = seq.get() + 1;
+        seq.set(n);
+        let entry = serde_json::json!({
+            "method": request.http_method().map(|m| m.to_string()).unwrap_or_else(|| "GET".into()),
+            "url": request.uri().map(|u| u.to_string()).unwrap_or_default(),
+            "status": null,
+            "type": null,
+        });
+        {
+            let mut log = inner.net_log.borrow_mut();
+            let q = log.entry(id).or_default();
+            q.push_back((n, entry));
+            while q.len() > AGENT_NET_LOG_MAX {
+                q.pop_front();
+            }
+        }
+        let weak = Rc::downgrade(&inner);
+        let fill = move |resource: &webkit6::WebResource, failed: Option<String>| {
+            let Some(inner) = weak.upgrade() else { return };
+            let mut log = inner.net_log.borrow_mut();
+            let Some(q) = log.get_mut(&id) else { return };
+            if let Some((_, e)) = q.iter_mut().rev().find(|(k, _)| *k == n) {
+                if let Some(r) = resource.response() {
+                    e["status"] = r.status_code().into();
+                    e["type"] = r.mime_type().map(|m| m.to_string()).into();
+                }
+                if let Some(err) = failed {
+                    e["error"] = err.into();
+                }
+            }
+        };
+        let f = fill.clone();
+        resource.connect_finished(move |r| f(r, None));
+        resource.connect_failed(move |r, err| fill(r, Some(err.message().to_string())));
     });
 }

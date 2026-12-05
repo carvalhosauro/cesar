@@ -19,6 +19,8 @@ pub struct WebKitFactory {
     /// Content-blocker filter applied to every new page, once compiled.
     filter: std::cell::RefCell<Option<webkit6::UserContentFilter>>,
     blocking: std::cell::Cell<bool>,
+    /// User scripts added to every new page (agent window: console capture).
+    scripts: std::cell::RefCell<Vec<webkit6::UserScript>>,
 }
 
 /// Web Inspector (elements, console, network, JS): F12 / Ctrl+Shift+I and
@@ -67,12 +69,26 @@ impl WebKitFactory {
             context,
             filter: std::cell::RefCell::new(None),
             blocking: std::cell::Cell::new(true),
+            scripts: std::cell::RefCell::new(Vec::new()),
         }
     }
 
     /// Whether new pages get the content blocker (profile setting "Desligado" = false).
     pub fn set_blocking(&self, on: bool) {
         self.blocking.set(on);
+    }
+
+    /// Adds `script` to pages created from now on.
+    pub fn add_user_script(&self, script: webkit6::UserScript) {
+        self.scripts.borrow_mut().push(script);
+    }
+
+    fn add_scripts(&self, view: &webkit6::WebView) {
+        if let Some(ucm) = view.user_content_manager() {
+            for s in self.scripts.borrow().iter() {
+                ucm.add_script(s);
+            }
+        }
     }
 
     /// The network session (downloads, website data) of these pages.
@@ -104,6 +120,7 @@ impl WebKitFactory {
         let view = webkit6::WebView::builder().related_view(parent).build();
         enable_dev_tools(&view);
         self.add_filter(&view);
+        self.add_scripts(&view);
         view.set_hexpand(true);
         view.set_vexpand(true);
         view
@@ -125,6 +142,7 @@ impl ViewFactory for WebKitFactory {
             .build();
         enable_dev_tools(&view);
         self.add_filter(&view);
+        self.add_scripts(&view);
         view.set_hexpand(true);
         view.set_vexpand(true);
         view.load_uri(url);
