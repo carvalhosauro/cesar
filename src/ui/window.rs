@@ -21,8 +21,10 @@ use crate::webkit_factory::WebKitFactory;
 
 const DEFAULT_PROFILE: &str = "pessoal";
 const EMPTY_PAGE: &str = "empty";
-/// Icon name of the app (installed under hicolor as `app.cesar.Cesar.png`).
+/// Icon name of the app (menu, panel launcher; hicolor `app.cesar.Cesar.png`).
 pub const APP_ICON: &str = "app.cesar.Cesar";
+/// Icon the window itself reports (Alt+Tab switcher); hicolor `app.cesar.Cesar.Window.png`.
+pub const WINDOW_ICON: &str = "app.cesar.Cesar.Window";
 /// Logo shown on the empty page, embedded so it never depends on install paths.
 const LOGO_PNG: &[u8] = include_bytes!("../../resources/logo/cesar-logo-160.png");
 const EMPTY_LOGO_SIZE: i32 = 120;
@@ -100,7 +102,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Cesar")
-        .icon_name(APP_ICON)
+        .icon_name(WINDOW_ICON)
         .default_width(1280)
         .default_height(800)
         .css_classes(["cesar"])
