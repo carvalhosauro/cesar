@@ -78,6 +78,29 @@ Medições feitas antes deste plano, fora do repositório. Detalhes em `~/repo/m
 
 **Contra o Brave** (mesmos 20 sites): −35 % de memória aos 90 s, −59 % aos 5 min, 6× menos CPU parado.
 
+## Resultado do Plano 5 (2026-12-05)
+
+`docs/perf/history/2026-12-05-ff15330-final.json`, mediana de 3, todos os orçamentos verdes (`bench.py --check` sai 0).
+
+| Métrica | Antes | Depois |
+|---|---|---|
+| Recorte da página por quadro (`frame`, fora da tela) | 7443 µs | **1314 µs** |
+| Vídeo 480p visível, interface (1 execução, antes) | 30,9 % de um núcleo | não medido (a janela precisa estar visível; rode `bench.py video` com a área de trabalho livre) |
+| `Store::save` 50 abas (disco real) | ~12 ms (p95 da sessão: 77 ms) | **0,2 ms** (p95 da sessão: 355 µs) |
+| Gravações no banco ao abrir 20 sites | 76 (47 já com WAL) | **12–14** |
+| Redesenhos da lateral com 50 abas | 153 reconstruções | 51 reconstruções + 102 atualizações (p95 **246 µs**) |
+| Pior quadro da animação de dobrar (20 abas) | não medido | 6,4 ms (0 acima de 16,7 ms) |
+| Primeiro quadro | 374 ms | 249 ms |
+| Parado (sem abas / 1 aba) | 0,03 % / 0,03 % | 0,0 % / 0,02 % |
+| `mem1` (1 aba leve) | 215,6 MB | 226,7 MB (mesmo valor da `main` medida na mesma hora: a diferença é deriva do sistema, ver "Antes de medir") |
+| 20 sites reais: pico / 90 s | 2136 / 1333 MB | ~2,2 GB / 634–1236 MB (varia com os sites; os processos extras são do WebKit, ver Decisões) |
+
+**Fora do orçamento ou não medido:**
+- `twenty.peak_mb` ≤ 1200 e `twenty.mb_90s` ≤ 900 não foram atingidos.
+- O vídeo visível depois da correção não foi medido.
+- A animação da paleta não é coberta pelo `perf_animate`.
+- O cenário `render` usa histórico vazio: custos que crescem com o banco não aparecem nele.
+
 ## Onde vai o tempo
 
 **Vídeo visível, antes da correção** (`perf -g`): o processo da interface gastava 45 % renderizando.

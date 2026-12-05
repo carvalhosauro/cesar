@@ -1,0 +1,252 @@
+{
+ "schema": 1,
+ "date": "2026-12-05",
+ "commit": "ff15330",
+ "dirty": true,
+ "label": "final",
+ "profile": "profiling",
+ "machine": {
+  "kernel": "7.3.3-100.fc43.x86_64",
+  "cpus": 8,
+  "ram_mb": 7669
+ },
+ "scenarios": {
+  "startup": {
+   "median": {
+    "socket_ms": 118,
+    "first_frame_ms": 249
+   },
+   "spread_pct": {
+    "socket_ms": 13.6,
+    "first_frame_ms": 15.3
+   },
+   "runs": [
+    {
+     "socket_ms": 134,
+     "first_frame_ms": 282
+    },
+    {
+     "socket_ms": 118,
+     "first_frame_ms": 249
+    },
+    {
+     "socket_ms": 118,
+     "first_frame_ms": 244
+    }
+   ]
+  },
+  "idle0": {
+   "median": {
+    "pss_mb": 135.5,
+    "ui_mb": 108.2,
+    "cpu_pct": 0.0,
+    "ui_cpu_pct": 0.0,
+    "wakeups_s": 0.1,
+    "write_kb": 0
+   },
+   "spread_pct": {
+    "pss_mb": 0.3,
+    "ui_mb": 0.2,
+    "wakeups_s": 0.0
+   },
+   "runs": [
+    {
+     "pss_mb": 135.3,
+     "ui_mb": 108.1,
+     "cpu_pct": 0.0,
+     "ui_cpu_pct": 0.0,
+     "wakeups_s": 0.1,
+     "write_kb": 0
+    },
+    {
+     "pss_mb": 135.5,
+     "ui_mb": 108.2,
+     "cpu_pct": 0.02,
+     "ui_cpu_pct": 0.02,
+     "wakeups_s": 0.1,
+     "write_kb": 0
+    },
+    {
+     "pss_mb": 135.7,
+     "ui_mb": 108.3,
+     "cpu_pct": 0.0,
+     "ui_cpu_pct": 0.0,
+     "wakeups_s": 0.1,
+     "write_kb": 0
+    }
+   ]
+  },
+  "idle1": {
+   "median": {
+    "cpu_pct": 0.02,
+    "ui_cpu_pct": 0.0,
+    "wakeups_s": 0.6,
+    "write_kb": 0
+   },
+   "spread_pct": {
+    "cpu_pct": 100.0,
+    "wakeups_s": 16.7
+   },
+   "runs": [
+    {
+     "cpu_pct": 0.0,
+     "ui_cpu_pct": 0.0,
+     "wakeups_s": 0.6,
+     "write_kb": 0
+    },
+    {
+     "cpu_pct": 0.02,
+     "ui_cpu_pct": 0.02,
+     "wakeups_s": 0.5,
+     "write_kb": 0
+    },
+    {
+     "cpu_pct": 0.02,
+     "ui_cpu_pct": 0.0,
+     "wakeups_s": 0.6,
+     "write_kb": 0
+    }
+   ]
+  },
+  "mem1": {
+   "median": {
+    "pss_mb": 226.7,
+    "ui_mb": 97.0,
+    "page_mb": 101.5
+   },
+   "spread_pct": {
+    "pss_mb": 0.3,
+    "ui_mb": 0.5,
+    "page_mb": 0.2
+   },
+   "runs": [
+    {
+     "pss_mb": 226.8,
+     "ui_mb": 97.1,
+     "page_mb": 101.5
+    },
+    {
+     "pss_mb": 226.2,
+     "ui_mb": 96.6,
+     "page_mb": 101.5
+    },
+    {
+     "pss_mb": 226.7,
+     "ui_mb": 97.0,
+     "page_mb": 101.7
+    }
+   ]
+  },
+  "render": {
+   "median": {
+    "render_p50_us": 5479,
+    "render_p95_us": 9254,
+    "render_max_us": 10629,
+    "rows_p95_us": 246,
+    "renders": 153,
+    "renders_full": 51,
+    "renders_rows": 102,
+    "saves": 2,
+    "save_skips": 1,
+    "save_p95_us": 355
+   },
+   "spread_pct": {
+    "render_p50_us": 9.2,
+    "render_p95_us": 10.6,
+    "render_max_us": 17.6,
+    "rows_p95_us": 5.7,
+    "renders": 0.0,
+    "renders_full": 0.0,
+    "renders_rows": 0.0,
+    "saves": 0.0,
+    "save_skips": 0.0,
+    "save_p95_us": 12.7
+   },
+   "runs": [
+    {
+     "render_p50_us": 5307,
+     "render_p95_us": 9093,
+     "render_max_us": 9505,
+     "rows_p95_us": 234,
+     "renders": 153,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 2,
+     "save_skips": 1,
+     "save_p95_us": 361
+    },
+    {
+     "render_p50_us": 5809,
+     "render_p95_us": 10073,
+     "render_max_us": 11380,
+     "rows_p95_us": 248,
+     "renders": 153,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 2,
+     "save_skips": 1,
+     "save_p95_us": 355
+    },
+    {
+     "render_p50_us": 5479,
+     "render_p95_us": 9254,
+     "render_max_us": 10629,
+     "rows_p95_us": 246,
+     "renders": 153,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 2,
+     "save_skips": 1,
+     "save_p95_us": 316
+    }
+   ]
+  },
+  "frame": {
+   "median": {
+    "frame_p50_us": 1314,
+    "frame_p95_us": 1509
+   },
+   "spread_pct": {
+    "frame_p50_us": 16.1,
+    "frame_p95_us": 8.4
+   },
+   "runs": [
+    {
+     "frame_p50_us": 1273,
+     "frame_p95_us": 1465
+    },
+    {
+     "frame_p50_us": 1314,
+     "frame_p95_us": 1509
+    },
+    {
+     "frame_p50_us": 1484,
+     "frame_p95_us": 1592
+    }
+   ]
+  },
+  "animate": {
+   "median": {
+    "fold_worst_us": 6419,
+    "fold_frames_over_16ms": 0
+   },
+   "spread_pct": {
+    "fold_worst_us": 9.3
+   },
+   "runs": [
+    {
+     "fold_worst_us": 6419,
+     "fold_frames_over_16ms": 0
+    },
+    {
+     "fold_worst_us": 7007,
+     "fold_frames_over_16ms": 0
+    },
+    {
+     "fold_worst_us": 6407,
+     "fold_frames_over_16ms": 0
+    }
+   ]
+  }
+ }
+}
