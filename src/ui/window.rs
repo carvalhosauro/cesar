@@ -9,7 +9,7 @@ use webkit6::prelude::*;
 
 use super::address_dialog::ask_address;
 use super::metrics::*;
-use super::sidebar_view::{NavState, SidebarAction, SidebarView};
+use super::sidebar_view::{Icons, NavState, SidebarAction, SidebarView};
 use super::squircle_bin::SquircleBin;
 use crate::engine::Engine;
 use crate::model::{Sidebar, TabId};
@@ -35,6 +35,11 @@ struct Inner {
     current_toast: RefCell<Option<adw::Toast>>,
     /// A sidebar redraw is already queued for the next idle.
     render_pending: Cell<bool>,
+    /// Favicons by tab, and tabs whose favicon was already asked from the database.
+    icons: RefCell<Icons>,
+    icons_requested: RefCell<std::collections::HashSet<TabId>>,
+    /// Ctrl+Tab in progress: the recent-order snapshot and the position reached.
+    tab_cycle: RefCell<Option<(Vec<TabId>, usize)>>,
 }
 
 type Shared = Rc<Inner>;
@@ -106,6 +111,9 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             save_source: RefCell::new(None),
             current_toast: RefCell::new(None),
             render_pending: Cell::new(false),
+            icons: RefCell::new(Icons::new()),
+            icons_requested: RefCell::new(std::collections::HashSet::new()),
+            tab_cycle: RefCell::new(None),
         }
     });
 
@@ -173,7 +181,32 @@ fn install_shortcuts(inner: &Shared) {
             })),
         ));
     }
+    for (accel, step) in [("<Control>Tab", 1isize), ("<Control><Shift>ISO_Left_Tab", -1isize)] {
+        let weak = Rc::downgrade(inner);
+        controller.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string(accel),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if let Some(inner) = weak.upgrade() {
+                    cycle_recent(&inner, step);
+                }
+                gtk::glib::Propagation::Stop
+            })),
+        ));
+    }
     inner.window.add_controller(controller);
+
+    // Releasing Ctrl ends a Ctrl+Tab cycle; the tab reached stays active.
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(inner);
+    keys.connect_key_released(move |_, key, _, _| {
+        if matches!(key, gtk::gdk::Key::Control_L | gtk::gdk::Key::Control_R)
+            && let Some(inner) = weak.upgrade()
+        {
+            inner.tab_cycle.replace(None);
+        }
+    });
+    inner.window.add_controller(keys);
 }
 
 #[derive(Clone, Copy)]
@@ -294,8 +327,30 @@ fn handle(inner: &Shared, action: SidebarAction) {
                 v.go_forward();
             }
         }
-        SidebarAction::ToggleFold => inner.folded.set(!inner.folded.get()),
+        SidebarAction::ToggleFold => {
+            toggle_fold(inner);
+            return;
+        }
     }
+    refresh(inner);
+}
+
+/// Ctrl+Tab / Ctrl+Shift+Tab: moves through tabs by most recent use while Ctrl is held.
+fn cycle_recent(inner: &Shared, step: isize) {
+    let target = {
+        let mut cycle = inner.tab_cycle.borrow_mut();
+        if cycle.is_none() {
+            let order = inner.sidebar.borrow().recent_order();
+            if order.len() < 2 {
+                return;
+            }
+            *cycle = Some((order, 0));
+        }
+        let (order, pos) = cycle.as_mut().expect("cycle set above");
+        *pos = (*pos as isize + step).rem_euclid(order.len() as isize) as usize;
+        order[*pos]
+    };
+    inner.sidebar.borrow_mut().activate(target);
     refresh(inner);
 }
 
@@ -421,6 +476,16 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
         }
     });
     let weak = Rc::downgrade(inner);
+    view.connect_favicon_notify(move |v| {
+        if let Some(inner) = weak.upgrade() {
+            match v.favicon() {
+                Some(texture) => inner.icons.borrow_mut().insert(id, texture),
+                None => inner.icons.borrow_mut().remove(&id),
+            };
+            request_render(&inner);
+        }
+    });
+    let weak = Rc::downgrade(inner);
     view.connect_load_changed(move |v, _| {
         // Only the active tab's back/forward state is shown.
         if let Some(inner) = weak.upgrade()
@@ -429,6 +494,57 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
             request_render(&inner);
         }
     });
+}
+
+/// Folds or unfolds the sidebar with a width animation. Expanded content is shown while
+/// the width changes (clipped), and swapped for the folded layout at the end of folding.
+fn toggle_fold(inner: &Shared) {
+    let folding = !inner.folded.get();
+    let (from, to) = if folding {
+        (SIDEBAR_WIDTH, SIDEBAR_WIDTH_FOLDED)
+    } else {
+        (SIDEBAR_WIDTH_FOLDED, SIDEBAR_WIDTH)
+    };
+    if !folding {
+        inner.folded.set(false);
+        inner.sidebar_view.set_animating(true);
+        render_sidebar(inner);
+    }
+    let weak = Rc::downgrade(inner);
+    inner.sidebar_view.animate_width(from, to, move || {
+        if let Some(inner) = weak.upgrade() {
+            inner.sidebar_view.set_animating(false);
+            inner.folded.set(folding);
+            render_sidebar(&inner);
+        }
+    });
+}
+
+/// Asks the favicon database (once per tab) for icons of tabs that have none yet,
+/// e.g. restored tabs that are not loaded.
+fn request_missing_icons(inner: &Shared) {
+    let Some(db) = inner.engine.borrow().factory().favicon_database() else {
+        return;
+    };
+    let wanted: Vec<(TabId, String)> = {
+        let s = inner.sidebar.borrow();
+        let icons = inner.icons.borrow();
+        let mut asked = inner.icons_requested.borrow_mut();
+        s.visual_order()
+            .into_iter()
+            .filter(|id| !icons.contains_key(id) && asked.insert(*id))
+            .filter_map(|id| s.tab(id).map(|t| (id, t.url.clone())))
+            .collect()
+    };
+    for (id, url) in wanted {
+        let weak = Rc::downgrade(inner);
+        db.favicon(&url, None::<&gtk::gio::Cancellable>, move |result| {
+            if let (Some(inner), Ok(texture)) = (weak.upgrade(), result) {
+                inner.icons.borrow_mut().insert(id, texture);
+                request_render(&inner);
+            }
+        });
+    }
 }
 
 /// Coalesces page-driven updates (title, URL, load state) into one redraw per idle.
@@ -462,7 +578,8 @@ fn render_sidebar(inner: &Shared) {
             can_forward: false,
         },
     };
+    request_missing_icons(inner);
     inner
         .sidebar_view
-        .render(&inner.sidebar.borrow(), inner.folded.get(), &nav);
+        .render(&inner.sidebar.borrow(), inner.folded.get(), &nav, &inner.icons.borrow());
 }

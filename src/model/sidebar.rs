@@ -40,6 +40,8 @@ pub struct Sidebar {
     undo: Option<UndoEntry>,
     /// Bumped every time a new undoable action replaces the previous one.
     undo_gen: u64,
+    /// Tabs by most recent use, most recent first (for Ctrl+Tab).
+    recent: Vec<TabId>,
 }
 
 impl Default for Sidebar {
@@ -61,6 +63,13 @@ impl Sidebar {
         active: Option<TabId>,
     ) -> Self {
         let max_tab = tabs.iter().map(|t| t.id.0).max().unwrap_or(0);
+        let mut recent: Vec<TabId> = active.into_iter().collect();
+        let mut order = pins.clone();
+        for f in &folders {
+            order.extend(&f.tabs);
+        }
+        order.extend(&loose);
+        recent.extend(order.into_iter().filter(|id| Some(*id) != active));
         let max_folder = folders.iter().map(|f| f.id.0).max().unwrap_or(0);
         Sidebar {
             tabs: tabs.into_iter().map(|t| (t.id, t)).collect(),
@@ -71,6 +80,7 @@ impl Sidebar {
             next_id: max_tab.max(max_folder) + 1,
             undo: None,
             undo_gen: 0,
+            recent,
         }
     }
 
@@ -122,6 +132,7 @@ impl Sidebar {
         );
         self.loose.insert(0, id);
         self.active = Some(id);
+        self.touch(id);
         id
     }
 
@@ -152,7 +163,22 @@ impl Sidebar {
             return false;
         }
         self.active = Some(id);
+        self.touch(id);
         true
+    }
+
+    /// Tabs by most recent use, most recent first.
+    pub fn recent_order(&self) -> Vec<TabId> {
+        self.recent
+            .iter()
+            .copied()
+            .filter(|id| self.tabs.contains_key(id))
+            .collect()
+    }
+
+    fn touch(&mut self, id: TabId) {
+        self.recent.retain(|&t| t != id);
+        self.recent.insert(0, id);
     }
 
     pub fn close(&mut self, id: TabId) -> bool {
@@ -163,6 +189,7 @@ impl Sidebar {
         let pos = order.iter().position(|&t| t == id);
         let Some(place) = self.detach(id) else { return false };
         let tab = self.tabs.remove(&id).expect("tab present");
+        self.recent.retain(|&t| t != id);
         if self.active == Some(id) {
             self.active = pos.and_then(|p| order.get(p + 1).copied().or_else(|| p.checked_sub(1).map(|q| order[q])));
         }
@@ -234,6 +261,9 @@ impl Sidebar {
                     self.insert_at(id, place);
                     if single {
                         self.active = Some(id);
+                        self.touch(id);
+                    } else if !self.recent.contains(&id) {
+                        self.recent.push(id);
                     }
                 }
                 if !single && let Some(prev) = previous.filter(|p| self.tabs.contains_key(p)) {
@@ -480,6 +510,31 @@ mod tests {
         assert!(!s.set_title(a, "A"));
         assert!(!s.set_url(a, "https://a.com"));
         assert!(s.set_url(a, "https://b.com"));
+    }
+
+    #[test]
+    fn recent_order_tracks_activation_close_and_new_tabs() {
+        let mut s = Sidebar::new();
+        let a = s.new_tab("a");
+        let b = s.new_tab("b");
+        let c = s.new_tab("c");
+        s.activate(a);
+        assert_eq!(s.recent_order(), vec![a, c, b]);
+        s.close(c);
+        assert_eq!(s.recent_order(), vec![a, b]);
+        let d = s.new_tab("d");
+        assert_eq!(s.recent_order(), vec![d, a, b]);
+    }
+
+    #[test]
+    fn recent_order_includes_restored_tabs_once() {
+        let t = |id| Tab {
+            id: TabId(id),
+            url: "u".into(),
+            title: "".into(),
+        };
+        let s = Sidebar::from_parts(vec![t(1), t(2)], vec![TabId(1)], vec![], vec![TabId(2)], Some(TabId(2)));
+        assert_eq!(s.recent_order(), vec![TabId(2), TabId(1)]);
     }
 
     #[test]

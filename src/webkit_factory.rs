@@ -18,7 +18,15 @@ impl WebKitFactory {
             }
         }
         let session = webkit6::NetworkSession::new(paths.data.to_str(), paths.cache.to_str());
+        if let Some(manager) = session.website_data_manager() {
+            manager.set_favicons_enabled(true);
+        }
         WebKitFactory { session }
+    }
+
+    /// Favicons of pages visited with this profile (also for tabs not loaded yet).
+    pub fn favicon_database(&self) -> Option<webkit6::FaviconDatabase> {
+        self.session.website_data_manager().and_then(|m| m.favicon_database())
     }
 }
 

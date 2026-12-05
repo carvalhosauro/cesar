@@ -18,6 +18,19 @@ window.cesar {
   border-radius: 0;
 }
 
+.cesar-sidebar.folded {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.cesar-sidebar.folded windowcontrols {
+  margin-left: 0;
+}
+
+.cesar-sidebar.folded windowcontrols > button {
+  margin: 0 2px;
+}
+
 .icon-button {
   min-width: 32px;
   min-height: 32px;
@@ -67,6 +80,10 @@ window.cesar {
   font-weight: 500;
   color: #a1a1aa;
   padding: 0 8px;
+}
+
+.clear-button:hover {
+  color: #f5f5f7;
 }
 
 .favicon-letter {
@@ -151,9 +168,6 @@ window.cesar {
 .cesar-sidebar windowcontrols > button.maximize { background-color: #28c840; }
 
 
-.shield {
-  color: #30d158;
-}
 
 /* Toast action as a text link: no fill, underline on hover. */
 toast button.text-button:not(.circular) {
