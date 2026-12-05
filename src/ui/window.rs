@@ -316,8 +316,8 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
             move |query| {
                 hp.upgrade()
                     .and_then(|i| {
-                        let store = i.store.borrow();
-                        let st = store.as_ref()?;
+                        let mut store = i.store.borrow_mut();
+                        let st = store.as_mut()?;
                         if query.is_empty() {
                             st.recent_history(HISTORY_PANEL_LIMIT).ok()
                         } else {
@@ -1102,8 +1102,8 @@ fn palette_items(inner: &Shared, mode: PaletteMode, query: &str) -> Vec<PaletteI
     } else {
         inner
             .store
-            .borrow()
-            .as_ref()
+            .borrow_mut()
+            .as_mut()
             .and_then(|st| st.search_history(query.trim(), 20).ok())
             .unwrap_or_default()
     };

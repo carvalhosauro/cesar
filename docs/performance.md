@@ -88,4 +88,5 @@ A decodificação já é por hardware (`iHD_drv_video.so` no perfil, sem libvpx/
 
 | Decisão | Números | Commit |
 |---|---|---|
+| Banco em WAL + `synchronous=NORMAL`; sessão igual não é regravada; visitas em fila, gravadas junto com a sessão num único timer de 4 s (antes: debounce de 500 ms reiniciado a cada mudança) | `save` 50 abas no btrfs: ~12 ms → **0,2 ms**; sessão igual: 2 µs; 10 visitas: 0,08 ms; abrir 20 sites: 47 → **14** gravações (76 nas medições de partida) | Task 4 |
 | Recorte squircle da página só nos 4 cantos (faixas retangulares no resto) | quadro fora da tela: p50 **7443 → 1207 µs**, p95 7886 → 1375 µs (`ab-old-clip` × `ab-new-clip`) | `a088769` |

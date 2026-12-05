@@ -1,0 +1,40 @@
+{
+ "schema": 1,
+ "date": "2026-12-05",
+ "commit": "a367ec2",
+ "dirty": true,
+ "label": "task4b",
+ "profile": "profiling",
+ "machine": {
+  "kernel": "7.3.3-100.fc43.x86_64",
+  "cpus": 8,
+  "ram_mb": 7669
+ },
+ "scenarios": {
+  "twenty": {
+   "median": {
+    "peak_mb": 1941.2,
+    "mb_90s": 634.0,
+    "page_processes_90s": 6,
+    "db_writes_load": 14,
+    "idle_cpu_pct": 0.67,
+    "idle_ui_cpu_pct": 0.03,
+    "idle_wakeups_s": 16.8,
+    "idle_write_kb": 0
+   },
+   "spread_pct": {},
+   "runs": [
+    {
+     "peak_mb": 1941.2,
+     "mb_90s": 634.0,
+     "page_processes_90s": 6,
+     "db_writes_load": 14,
+     "idle_cpu_pct": 0.67,
+     "idle_ui_cpu_pct": 0.03,
+     "idle_wakeups_s": 16.8,
+     "idle_write_kb": 0
+    }
+   ]
+  }
+ }
+}

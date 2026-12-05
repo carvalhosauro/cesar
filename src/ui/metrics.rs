@@ -20,7 +20,9 @@ pub const ICON_HOVER_RADIUS: f64 = 16.0;
 pub const FOLD_ANIMATION_MS: u32 = 320;
 pub const LAYOUT_FADE_MS: u32 = 140;
 pub const TOAST_SECONDS: u32 = 4;
-pub const SAVE_DEBOUNCE_MS: u64 = 500;
+/// Changes are written together at most this long after the first one (and on close or
+/// profile switch). Loading 20 tabs used to cost 76 commits with a 500 ms debounce.
+pub const SAVE_DELAY_MS: u64 = 4000;
 
 pub fn hover_bg() -> gdk::RGBA {
     gdk::RGBA::new(1.0, 1.0, 1.0, 0.06)

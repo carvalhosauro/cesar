@@ -226,7 +226,141 @@ fn v2_history_is_searchable_without_accents_after_upgrade() {
         )
         .unwrap();
     }
-    let st = Store::open(&path).unwrap();
+    let mut st = Store::open(&path).unwrap();
     assert_eq!(st.search_history("musica", 5).unwrap().len(), 1);
     assert!(!dir.path().join("cesar.db.bak").exists());
+}
+
+// ---- Plan 5: cheap, skipped and batched writes ----
+
+/// Changes when another connection commits (compare values read on the same `watcher`).
+fn data_version(watcher: &rusqlite::Connection) -> i64 {
+    watcher.pragma_query_value(None, "data_version", |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn wal_mode_is_on() {
+    let (dir, _st) = fresh();
+    let mode: String = rusqlite::Connection::open(dir.path().join("cesar.db"))
+        .unwrap()
+        .pragma_query_value(None, "journal_mode", |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+}
+
+#[test]
+fn unchanged_session_is_not_written() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("cesar.db");
+    let mut s = Sidebar::new();
+    s.new_tab("https://a.com");
+    let mut st = Store::open(&path).unwrap();
+    assert!(st.save(&s).unwrap());
+    // A second connection sees data_version change only when someone else commits.
+    let watcher = rusqlite::Connection::open(&path).unwrap();
+    let before = data_version(&watcher);
+    assert!(!st.save(&s).unwrap());
+    assert_eq!(data_version(&watcher), before);
+}
+
+#[test]
+fn loaded_session_saved_unchanged_is_skipped() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("cesar.db");
+    let mut s = Sidebar::new();
+    s.new_tab("https://a.com");
+    Store::open(&path).unwrap().save(&s).unwrap();
+    let (mut st, loaded) = Store::open_and_load(&path).unwrap();
+    assert!(!st.save(&loaded).unwrap());
+}
+
+#[test]
+fn any_change_is_written() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("cesar.db");
+    let mut s = Sidebar::new();
+    let a = s.new_tab("https://a.com");
+    let mut st = Store::open(&path).unwrap();
+    st.save(&s).unwrap();
+    let watcher = rusqlite::Connection::open(&path).unwrap();
+    let v = data_version(&watcher);
+    s.set_title(a, "Novo título");
+    assert!(st.save(&s).unwrap());
+    assert_ne!(data_version(&watcher), v);
+    assert_eq!(
+        Store::open(&path).unwrap().load().unwrap().tab(a).unwrap().title,
+        "Novo título"
+    );
+    // Moving a tab (same titles and URLs) is a change too.
+    let b = s.new_tab("https://b.com");
+    st.save(&s).unwrap();
+    s.pin(b);
+    assert!(st.save(&s).unwrap());
+}
+
+#[test]
+fn add_visits_collapses_like_add_visit() {
+    let (_d, mut st) = fresh();
+    st.add_visits(&[
+        ("https://a.com/".into(), "A".into(), 1000),
+        ("https://a.com/".into(), "A2".into(), 1060),
+        ("https://b.com/".into(), "B".into(), 1100),
+    ])
+    .unwrap();
+    let h = st.recent_history(10).unwrap();
+    assert_eq!(h.len(), 2);
+    assert_eq!((h[0].title.as_str(), h[1].title.as_str()), ("B", "A2"));
+}
+
+#[test]
+fn queued_visits_are_written_on_flush() {
+    let (d, mut st) = fresh();
+    let rows = || -> i64 {
+        rusqlite::Connection::open(d.path().join("cesar.db"))
+            .unwrap()
+            .query_row("SELECT count(*) FROM history", [], |r| r.get(0))
+            .unwrap()
+    };
+    st.queue_visit("https://a.com/", "A", 1000);
+    st.queue_visit("https://b.com/", "B", 1001);
+    assert_eq!(rows(), 0);
+    assert_eq!(st.flush_visits().unwrap(), 2);
+    assert_eq!(rows(), 2);
+    assert_eq!(st.flush_visits().unwrap(), 0);
+}
+
+#[test]
+fn queued_visits_survive_close() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("cesar.db");
+    let mut st = Store::open(&path).unwrap();
+    st.queue_visit("https://a.com/", "A", 1000);
+    drop(st);
+    let h = Store::open(&path).unwrap().recent_history(10).unwrap();
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].url, "https://a.com/");
+}
+
+#[test]
+fn queued_visits_show_in_history_and_search() {
+    let (_d, mut st) = fresh();
+    st.queue_visit("https://a.com/", "Alfa", 1000);
+    assert_eq!(st.recent_history(10).unwrap().len(), 1);
+    st.queue_visit("https://b.com/", "Beta", 1001);
+    assert_eq!(st.search_history("beta", 10).unwrap().len(), 1);
+}
+
+#[test]
+fn clear_history_drops_queued_visits() {
+    let (_d, mut st) = fresh();
+    st.add_visit("https://old.com/", "Old", 100).unwrap();
+    st.queue_visit("https://a.com/", "A", 1000);
+    st.clear_history(Some(500)).unwrap();
+    st.flush_visits().unwrap();
+    let h = st.recent_history(10).unwrap();
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].url, "https://old.com/");
+    st.queue_visit("https://b.com/", "B", 2000);
+    st.clear_history(None).unwrap();
+    assert!(st.recent_history(10).unwrap().is_empty());
 }
