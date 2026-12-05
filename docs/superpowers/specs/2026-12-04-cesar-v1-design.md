@@ -172,6 +172,8 @@ Lista com busca de todas as ações, cada uma com seu atalho ao lado: nova aba, 
 
 **Presets de atalhos (planejado, pós-Plano 2):** para quem vem de outro navegador, o usuário escolhe um conjunto de atalhos: **Cesar** (padrão, a tabela acima), **Chrome**, **Firefox** ou **Brave** (presets), ou **cria o próprio** a partir de qualquer um deles. Ex.: `Alt+D`/`F6` para editar o endereço nos presets Chrome/Firefox. Guardado em `~/.config/cesar/`.
 
+**Avisos empilhados (planejado):** avisos de ações diferentes se empilham (padrão "stacked toasts" da ref-library), cada um com o próprio Desfazer — exige histórico de desfazer por ação em vez do único slot atual. Até lá, cada aviso novo substitui o anterior.
+
 ### 6.11 Microinterações (padrão para todo o app)
 - **Tooltips:** primeiro aparece em **450 ms**; depois, ao passar para outro botão, em **40 ms** (fade 80 ms); voltam ao normal após **700 ms** sem hover.
 - **Entradas e saídas:** todo painel tem animação de entrada **e de saída** pelo caminho oposto (histórico desliza da/para a direita; busca, comandos e formulários aparecem/somem com leve escala; menu de perfis sobe/desce). Saída ~170–190 ms. Escolher um item fecha na hora.
