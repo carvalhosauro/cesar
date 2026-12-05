@@ -413,6 +413,13 @@ impl SidebarView {
         self.profile_button.set_tooltip_text(Some(&format!("Perfil: {name}")));
     }
 
+    /// Agent window: no profile switcher (its profile is fixed).
+    pub fn hide_profile_switcher(&self) {
+        if let Some(footer) = self.profile_button.parent() {
+            footer.set_visible(false);
+        }
+    }
+
     /// Incognito window: purple sidebar, a notice at the top, no profile switcher.
     pub fn set_incognito(&self) {
         self.root.add_css_class("incognito");

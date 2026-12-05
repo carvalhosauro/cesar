@@ -26,7 +26,12 @@ fn forward(id: u64, tool: &str, args: Value) -> Option<Value> {
     let token = read_token(&paths).ok()?;
     let mut stream = UnixStream::connect(&paths.socket).ok()?;
     stream.set_read_timeout(Some(CALL_TIMEOUT)).ok()?;
-    let request = Request { id, token, tool: tool.to_string(), args };
+    let request = Request {
+        id,
+        token,
+        tool: tool.to_string(),
+        args,
+    };
     stream.write_all(encode_line(&request).as_bytes()).ok()?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).ok()?;

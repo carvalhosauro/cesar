@@ -7,6 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use webkit6::prelude::*;
 
+use super::agent_bar::{AGENT_PURPLE, AgentBar};
 use super::history_panel::HistoryPanel;
 use super::metrics::*;
 use super::palette::{Palette, PaletteItem, PaletteMode, PalettePick};
@@ -14,10 +15,12 @@ use super::profile_form::{FormResult, ProfileForm};
 use super::profile_menu::{ProfileMenu, ProfilePick};
 use super::sidebar_view::{Icons, MenuTarget, NavState, SidebarAction, SidebarView};
 use super::squircle_bin::SquircleBin;
+use crate::agent::protocol::{Content, Reply};
+use crate::agent::tools::Call;
 use crate::engine::Engine;
 use crate::model::{FolderId, Sidebar, TabId};
 use crate::profile::{profile_paths, remove_profile_dirs};
-use crate::profiles::{BlockLevel, DEFAULT_ID, Profile, Profiles};
+use crate::profiles::{AGENT_ID, BlockLevel, DEFAULT_ID, Profile, Profiles};
 use crate::sleep::{AwakeTab, SleepPolicy, tabs_to_sleep};
 use crate::store::Store;
 use crate::url_input::site_key;
@@ -79,6 +82,8 @@ fn empty_page() -> gtk::Widget {
 
 struct Inner {
     kind: WindowKind,
+    /// Agent window only: the "Claude está navegando" strip with Parar / questions.
+    agent_bar: Option<AgentBar>,
     /// Bumped on every profile switch (and on close): async results started before it
     /// (favicon lookups) are dropped instead of landing on the new profile's tabs.
     generation: Cell<u64>,
@@ -132,7 +137,12 @@ pub enum WindowKind {
     Normal,
     /// Ephemeral session, no store: nothing reaches the disk.
     Incognito,
+    /// Driven by an agent over MCP: own profile `agente`, purple border, Parar strip.
+    Agent,
 }
+
+/// CSS class of the agent window (`main.rs` skips it when re-presenting).
+pub const AGENT_CLASS: &str = "agent";
 
 /// CSS class carried by incognito windows (`main.rs` skips them when re-presenting).
 pub const INCOGNITO_CLASS: &str = "incognito";
@@ -150,6 +160,7 @@ struct Seed {
 
 fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::ApplicationWindow {
     let incognito = kind == WindowKind::Incognito;
+    let agent = kind == WindowKind::Agent;
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
     load_css();
 
@@ -162,13 +173,28 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
             },
             seed.filter,
         ),
+        None if agent => (
+            Profiles {
+                last: AGENT_ID.into(),
+                list: vec![Profile {
+                    id: AGENT_ID.into(),
+                    name: "Agente".into(),
+                    color: AGENT_PURPLE.into(),
+                    engine: crate::url_input::SearchEngine::DuckDuckGo,
+                    block: BlockLevel::Standard,
+                }],
+            },
+            None,
+        ),
         None => (Profiles::load(&profiles_path), None),
     };
     let profile = profiles.get(&profiles.last).unwrap_or(&profiles.list[0]).clone();
     let (factory, store, restored) = if incognito {
         (WebKitFactory::ephemeral(), None, Sidebar::new())
     } else {
-        let _ = profiles.save(&profiles_path);
+        if !agent {
+            let _ = profiles.save(&profiles_path);
+        }
         let (paths, store, restored) = open_profile(&profile.id);
         (WebKitFactory::new(&paths), store, restored)
     };
@@ -176,7 +202,11 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title(if incognito { "Cesar — anônima" } else { "Cesar" })
+        .title(match kind {
+            WindowKind::Incognito => "Cesar — anônima",
+            WindowKind::Agent => "Cesar — agente",
+            WindowKind::Normal => "Cesar",
+        })
         .icon_name(WINDOW_ICON)
         .default_width(1280)
         .default_height(800)
@@ -186,6 +216,9 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
     window.add_css_class("cesar");
     if incognito {
         window.add_css_class(INCOGNITO_CLASS);
+    }
+    if agent {
+        window.add_css_class(AGENT_CLASS);
     }
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     stack.add_named(&empty_page(), Some(EMPTY_PAGE));
@@ -198,10 +231,18 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
         .build();
     let page_area = gtk::Overlay::builder().child(&stack).build();
     page_area.add_overlay(&load_bar);
+    let agent_bar = agent.then(AgentBar::new);
+    if let Some(bar) = &agent_bar {
+        page_area.add_overlay(bar.widget());
+    }
     let page_area_ref = page_area.clone();
     let frame = SquircleBin::new(CONTENT_RADIUS);
     frame.set_child(Some(&page_area));
     frame.set_background(Some(gtk::gdk::RGBA::new(0.086, 0.086, 0.094, 1.0)));
+    if agent {
+        // The agent's window is unmistakable: purple frame around the page.
+        frame.set_border(gtk::gdk::RGBA::parse(AGENT_PURPLE).ok().map(|c| (c, 2.0)));
+    }
     frame.set_fallback_rounded(std::env::var("CESAR_ROUNDED_CLIP").is_ok_and(|v| v == "1"));
     frame.set_margin_top(CONTENT_MARGIN);
     frame.set_margin_bottom(CONTENT_MARGIN);
@@ -280,6 +321,7 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
         });
         Inner {
             kind,
+            agent_bar: agent_bar.clone(),
             generation: Cell::new(0),
             profile_menu,
             profile_form,
@@ -324,6 +366,9 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
     install_shortcuts(&inner);
     if incognito {
         inner.sidebar_view.set_incognito();
+    } else if agent {
+        inner.sidebar_view.hide_profile_switcher();
+        AGENT_WINDOW.with(|w| w.replace(Rc::downgrade(&inner)));
     } else if let Some(display) = gtk::gdk::Display::default() {
         // Display-wide provider: only the normal window paints the profile colour.
         gtk::style_context_add_provider_for_display(
@@ -376,6 +421,9 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
 /// Frees what a closed window holds: its pages (an incognito window's logins and media
 /// end here), store, profile popover and colour CSS.
 fn teardown(inner: &Shared) {
+    if let Some(bar) = &inner.agent_bar {
+        bar.stop(); // ends any call still waiting on this window
+    }
     inner.generation.set(inner.generation.get() + 1);
     let open: Vec<TabId> = inner.engine.borrow().ids();
     for tab in open {
@@ -1477,6 +1525,12 @@ fn form_done(inner: &Shared, result: FormResult) {
 /// Paints the profile colour on the sidebar accents and the load bar.
 
 fn apply_accent(inner: &Shared) {
+    if inner.kind == WindowKind::Agent {
+        inner
+            .sidebar_view
+            .set_accent(gtk::gdk::RGBA::parse(AGENT_PURPLE).unwrap_or_else(|_| accent()));
+        return;
+    }
     if inner.kind == WindowKind::Incognito {
         return;
     }
@@ -1486,9 +1540,9 @@ fn apply_accent(inner: &Shared) {
         inner.sidebar_view.set_accent(rgba);
     }
     inner.accent_css.load_from_string(&format!(
-        "window.cesar:not(.incognito) progressbar.load-bar > trough > progress {{ background-color: {color}; }}\n\
-         window.cesar:not(.incognito) .folder-icon {{ color: {color}; }}\n\
-         window.cesar:not(.incognito) .drop-target {{ box-shadow: inset 0 2px 0 0 {color}; }}"
+        "window.cesar:not(.incognito):not(.agent) progressbar.load-bar > trough > progress {{ background-color: {color}; }}\n\
+         window.cesar:not(.incognito):not(.agent) .folder-icon {{ color: {color}; }}\n\
+         window.cesar:not(.incognito):not(.agent) .drop-target {{ box-shadow: inset 0 2px 0 0 {color}; }}"
     ));
 }
 
@@ -1799,4 +1853,71 @@ fn render_sidebar(inner: &Shared) {
     inner
         .sidebar_view
         .render(&inner.sidebar.borrow(), inner.folded.get(), &nav, &inner.icons.borrow());
+}
+
+// ---- Agent (MCP) -----------------------------------------------------------------
+
+thread_local! {
+    /// The open agent window, if any.
+    static AGENT_WINDOW: RefCell<std::rc::Weak<Inner>> = RefCell::new(std::rc::Weak::new());
+}
+
+type Done = Box<dyn FnOnce(Reply)>;
+
+fn text_reply(t: impl Into<String>) -> Reply {
+    Reply::Ok(vec![Content::text(t)])
+}
+
+/// The agent window, opened (without stealing focus from a user window) if needed.
+fn agent_window(app: &adw::Application) -> Shared {
+    if let Some(inner) = AGENT_WINDOW.with(|w| w.borrow().upgrade()) {
+        return inner;
+    }
+    let window = build(app, WindowKind::Agent, None);
+    window.present();
+    AGENT_WINDOW
+        .with(|w| w.borrow().upgrade())
+        .expect("agent window registered itself")
+}
+
+/// Resolves `tab` (None = active tab) to a tab of the agent window.
+fn agent_tab(inner: &Shared, tab: Option<u64>) -> Result<TabId, String> {
+    let s = inner.sidebar.borrow();
+    match tab {
+        Some(n) => s
+            .tab(TabId(n))
+            .map(|t| t.id)
+            .ok_or_else(|| format!("Aba {n} não existe na janela do agente")),
+        None => s
+            .active()
+            .ok_or_else(|| "A janela do agente não tem aba aberta; use tab_open".to_string()),
+    }
+}
+
+/// Runs one tool call from the agent socket; `done` gets exactly one reply.
+pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
+    let inner = agent_window(app);
+    if inner.agent_bar.as_ref().is_some_and(AgentBar::is_stopped) {
+        done(Reply::Err("O usuário parou o agente no Cesar".into()));
+        return;
+    }
+    match call {
+        Call::TabsList => {
+            let s = inner.sidebar.borrow();
+            let active = s.active();
+            let tabs: Vec<serde_json::Value> = s
+                .visual_order()
+                .into_iter()
+                .filter_map(|id| s.tab(id))
+                .map(|t| {
+                    serde_json::json!({"id": t.id.0, "title": t.display_title(), "url": t.url, "active": active == Some(t.id)})
+                })
+                .collect();
+            done(text_reply(serde_json::Value::Array(tabs).to_string()));
+        }
+        other => {
+            let _ = agent_tab(&inner, None);
+            done(Reply::Err(format!("ainda não implementado: {other:?}")));
+        }
+    }
 }
