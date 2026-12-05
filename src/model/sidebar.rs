@@ -27,6 +27,8 @@ enum UndoEntry {
     /// Tabs to put back, and the tab that was active before the action.
     Reinsert(Vec<(Tab, Place)>, Option<TabId>),
     MoveBack(TabId, Place),
+    /// A deleted folder and its position; undo pulls its tabs back into it.
+    RestoreFolder(Folder, usize),
 }
 
 /// Sidebar state: pinned tabs, folders (one level), loose tabs (newest first).
@@ -174,10 +176,23 @@ impl Sidebar {
             return false;
         };
         let folder = self.folders.remove(i);
-        for (k, tab) in folder.tabs.into_iter().enumerate() {
-            self.loose.insert(k, tab);
+        for (k, tab) in folder.tabs.iter().enumerate() {
+            self.loose.insert(k, *tab);
         }
+        self.remember(UndoEntry::RestoreFolder(folder, i));
         true
+    }
+
+    /// Renames a folder; the name is trimmed and may not be empty.
+    pub fn rename_folder(&mut self, id: FolderId, name: &str) -> bool {
+        let name = name.trim();
+        match self.folders.iter_mut().find(|f| f.id == id) {
+            Some(f) if !name.is_empty() => {
+                f.name = name.to_string();
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Archives every loose tab except `keep`. Returns how many were archived.
@@ -328,6 +343,20 @@ impl Sidebar {
                 if !single && let Some(prev) = previous.filter(|p| self.tabs.contains_key(p)) {
                     self.active = Some(prev);
                 }
+                true
+            }
+            Some(UndoEntry::RestoreFolder(folder, index)) => {
+                let tabs: Vec<TabId> = folder
+                    .tabs
+                    .iter()
+                    .copied()
+                    .filter(|t| self.tabs.contains_key(t))
+                    .collect();
+                for t in &tabs {
+                    self.detach(*t);
+                }
+                let index = index.min(self.folders.len());
+                self.folders.insert(index, Folder { tabs, ..folder });
                 true
             }
             Some(UndoEntry::MoveBack(id, place)) => {
@@ -648,6 +677,29 @@ mod tests {
         assert!(s.folders().iter().find(|g| g.id == f).unwrap().tabs.is_empty());
         assert_eq!(s.loose(), &[a, x]);
         assert!(!s.move_to_loose(TabId(99)));
+    }
+
+    #[test]
+    fn rename_folder_trims_and_rejects_empty() {
+        let mut s = Sidebar::new();
+        let f = s.add_folder("Nova pasta");
+        assert!(s.rename_folder(f, "  Projeto Cesar "));
+        assert_eq!(s.folders()[0].name, "Projeto Cesar");
+        assert!(!s.rename_folder(f, "   "));
+        assert_eq!(s.folders()[0].name, "Projeto Cesar");
+        assert!(!s.rename_folder(FolderId(99), "x"));
+    }
+
+    #[test]
+    fn delete_folder_is_undoable() {
+        let mut s = Sidebar::new();
+        let a = s.new_tab("a");
+        let f = s.create_folder_with(a, "F").unwrap();
+        s.delete_folder(f);
+        assert!(s.undo());
+        assert_eq!(s.folders().len(), 1);
+        assert_eq!(s.folders()[0].tabs, vec![a]);
+        assert!(s.loose().is_empty());
     }
 
     #[test]

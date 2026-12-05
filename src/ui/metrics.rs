@@ -61,3 +61,7 @@ pub fn tile_color(host: &str) -> gdk::RGBA {
 
 /// How often idle tabs are checked for sleeping.
 pub const SLEEP_CHECK_SECONDS: u32 = 30;
+
+/// Folder expand (open) and collapse (close, faster) durations.
+pub const FOLDER_OPEN_MS: u32 = 220;
+pub const FOLDER_CLOSE_MS: u32 = 150;

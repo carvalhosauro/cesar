@@ -64,6 +64,15 @@ window.cesar {
 .count {
   font-size: 11px;
   color: #a1a1aa;
+  font-feature-settings: "tnum";
+}
+
+.chevron {
+  transition: -gtk-icon-transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.chevron.open {
+  -gtk-icon-transform: rotate(90deg);
 }
 
 .muted-action {
@@ -186,4 +195,19 @@ toast button.text-button:not(.circular):active {
 
 .empty-logo {
   opacity: 0.9;
+}
+
+/* Page load bar: 2 px accent line, no trough. */
+progressbar.load-bar > trough {
+  min-height: 2px;
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+
+progressbar.load-bar > trough > progress {
+  min-height: 2px;
+  background-color: #0a84ff;
+  border: none;
+  border-radius: 0;
 }

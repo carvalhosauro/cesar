@@ -55,6 +55,7 @@ struct Inner {
     window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
     stack: gtk::Stack,
+    load_bar: gtk::ProgressBar,
     sidebar_view: SidebarView,
     sidebar: RefCell<Sidebar>,
     engine: RefCell<Engine<WebKitFactory>>,
@@ -106,8 +107,17 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         .build();
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
     stack.add_named(&empty_page(), Some(EMPTY_PAGE));
+    // Thin load bar over the top of the page, shown only while the active page loads.
+    let load_bar = gtk::ProgressBar::builder()
+        .css_classes(["load-bar"])
+        .valign(gtk::Align::Start)
+        .visible(false)
+        .can_target(false)
+        .build();
+    let page_area = gtk::Overlay::builder().child(&stack).build();
+    page_area.add_overlay(&load_bar);
     let frame = SquircleBin::new(CONTENT_RADIUS);
-    frame.set_child(Some(&stack));
+    frame.set_child(Some(&page_area));
     frame.set_background(Some(gtk::gdk::RGBA::new(0.086, 0.086, 0.094, 1.0)));
     frame.set_fallback_rounded(std::env::var("CESAR_ROUNDED_CLIP").is_ok_and(|v| v == "1"));
     frame.set_margin_top(CONTENT_MARGIN);
@@ -132,6 +142,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             window: window.clone(),
             toasts: adw::ToastOverlay::new(),
             stack: stack.clone(),
+            load_bar: load_bar.clone(),
             sidebar_view,
             sidebar: RefCell::new(restored),
             engine: RefCell::new(Engine::new(WebKitFactory::new(&paths))),
@@ -322,6 +333,18 @@ fn handle(inner: &Shared, action: SidebarAction) {
         }
         SidebarAction::ToggleFolder(id) => {
             inner.sidebar.borrow_mut().toggle_folder(id);
+            let open = inner.sidebar.borrow().folders().iter().any(|f| f.id == id && f.open);
+            // Animate in place instead of rebuilding the sidebar (which would jump).
+            if inner.sidebar_view.animate_folder(id, open) {
+                schedule_save(inner);
+                return;
+            }
+        }
+        SidebarAction::ShowFolder(id) => {
+            inner
+                .sidebar_view
+                .show_folder_tabs(id, &inner.sidebar.borrow(), &inner.icons.borrow());
+            return;
         }
         SidebarAction::ClearLoose => {
             let removed: Vec<TabId> = inner.sidebar.borrow().loose().to_vec();
@@ -438,6 +461,7 @@ fn show_menu(inner: &Shared, target: MenuTarget, x: f64, y: f64) {
                             None,
                         ));
                     }
+                    sub.append_item(&menu_item("Nova pasta…", "cesar.new-folder", v.clone(), None));
                     top.append_submenu(Some("Mover para pasta"), &sub);
                 }
                 if in_folder {
@@ -469,6 +493,7 @@ fn show_menu(inner: &Shared, target: MenuTarget, x: f64, y: f64) {
         MenuTarget::Folder(fid) => {
             let v = fid.0.to_variant();
             let open = s.folders().iter().any(|f| f.id == fid && f.open);
+            menu.append_item(&menu_item("Renomear…", "cesar.rename-folder", v.clone(), None));
             menu.append_item(&menu_item(
                 if open { "Fechar pasta" } else { "Abrir pasta" },
                 "cesar.toggle-folder",
@@ -534,6 +559,7 @@ fn install_menu_actions(inner: &Shared) {
         let url = i.sidebar.borrow().tab(id).map(|t| t.url.clone());
         if let Some(url) = url {
             i.window.clipboard().set_text(&url);
+            toast_plain(i, "Endereço copiado");
         }
     });
     tab_action("reload", |i, id| {
@@ -542,11 +568,17 @@ fn install_menu_actions(inner: &Shared) {
         }
     });
     tab_action("new-folder", |i, id| {
-        i.sidebar.borrow_mut().create_folder_with(id, "Nova pasta");
+        let folder = i.sidebar.borrow_mut().create_folder_with(id, "Nova pasta");
         refresh(i);
+        // Quick-create: name it right away in a field growing from the new folder.
+        if let Some(f) = folder {
+            ask_folder_name(i, f, "Nova pasta");
+        }
     });
     tab_action("remove-from-folder", |i, id| {
-        i.sidebar.borrow_mut().move_to_loose(id);
+        if i.sidebar.borrow_mut().move_to_loose(id) {
+            toast_plain(i, "Tirada da pasta");
+        }
         refresh(i);
     });
     let folder_action = |name: &str, run: fn(&Shared, FolderId)| {
@@ -560,8 +592,22 @@ fn install_menu_actions(inner: &Shared) {
         group.add_action(&action);
     };
     folder_action("toggle-folder", |i, id| handle(i, SidebarAction::ToggleFolder(id)));
+    folder_action("rename-folder", |i, id| {
+        let current = i
+            .sidebar
+            .borrow()
+            .folders()
+            .iter()
+            .find(|f| f.id == id)
+            .map(|f| f.name.clone());
+        if let Some(name) = current {
+            ask_folder_name(i, id, &name);
+        }
+    });
     folder_action("delete-folder", |i, id| {
-        i.sidebar.borrow_mut().delete_folder(id);
+        if i.sidebar.borrow_mut().delete_folder(id) {
+            toast(i, "Pasta apagada — as abas voltaram para a lista");
+        }
         refresh(i);
     });
     let move_action =
@@ -569,12 +615,43 @@ fn install_menu_actions(inner: &Shared) {
     let weak = Rc::downgrade(inner);
     move_action.connect_activate(move |_, param| {
         if let (Some(inner), Some((tab, folder))) = (weak.upgrade(), param.and_then(|p| p.get::<(u64, u64)>())) {
-            inner.sidebar.borrow_mut().move_to_folder(TabId(tab), FolderId(folder));
+            if inner.sidebar.borrow_mut().move_to_folder(TabId(tab), FolderId(folder)) {
+                let name = inner
+                    .sidebar
+                    .borrow()
+                    .folders()
+                    .iter()
+                    .find(|f| f.id == FolderId(folder))
+                    .map(|f| f.name.clone());
+                toast_plain(&inner, &format!("Movida para “{}”", name.unwrap_or_default()));
+            }
             refresh(&inner);
         }
     });
     group.add_action(&move_action);
     inner.window.insert_action_group("cesar", Some(&group));
+}
+
+fn update_load_bar(inner: &Shared) {
+    match active_view(inner) {
+        Some(v) if v.is_loading() => {
+            inner.load_bar.set_fraction(v.estimated_load_progress().max(0.05));
+            inner.load_bar.set_visible(true);
+        }
+        _ => inner.load_bar.set_visible(false),
+    }
+}
+
+/// Rename field for a folder; an empty name keeps the current one.
+fn ask_folder_name(inner: &Shared, id: FolderId, current: &str) {
+    let weak = Rc::downgrade(inner);
+    inner.sidebar_view.show_rename(id, current, move |name| {
+        if let Some(inner) = weak.upgrade()
+            && inner.sidebar.borrow_mut().rename_folder(id, &name)
+        {
+            refresh(&inner);
+        }
+    });
 }
 
 fn reload_active(inner: &Shared) {
@@ -708,6 +785,7 @@ fn show_active(inner: &Shared) {
     };
     let Some((id, url)) = target else {
         inner.stack.set_visible_child_name(EMPTY_PAGE);
+        inner.load_bar.set_visible(false);
         return;
     };
     let fresh = !inner.engine.borrow().has_view(id);
@@ -717,6 +795,7 @@ fn show_active(inner: &Shared) {
         connect_view(inner, id, &view);
     }
     inner.stack.set_visible_child(&view);
+    update_load_bar(inner);
     inner.last_used.borrow_mut().insert(id, std::time::Instant::now());
     sleep_idle_tabs(inner);
 }
@@ -788,6 +867,16 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
             refresh(&inner);
         }
     });
+    for notify in ["estimated-load-progress", "is-loading"] {
+        let weak = Rc::downgrade(inner);
+        view.connect_notify_local(Some(notify), move |v, _| {
+            if let Some(inner) = weak.upgrade()
+                && active_view(&inner).as_ref() == Some(v)
+            {
+                update_load_bar(&inner);
+            }
+        });
+    }
     let weak = Rc::downgrade(inner);
     view.connect_favicon_notify(move |v| {
         if let Some(inner) = weak.upgrade() {

@@ -28,6 +28,8 @@ pub enum SidebarAction {
     Pin(TabId),
     Unpin(TabId),
     ToggleFolder(FolderId),
+    /// Folded sidebar: show the folder's tabs in a popover.
+    ShowFolder(FolderId),
     NewTab,
     ClearLoose,
     OpenAddress,
@@ -45,12 +47,16 @@ pub struct NavState {
 
 type OnAction = Rc<dyn Fn(SidebarAction)>;
 
+type FolderWidgets = (gtk::Widget, Option<(gtk::Revealer, gtk::Image)>);
+
 /// Known favicons by tab.
 pub type Icons = std::collections::HashMap<TabId, gdk::Texture>;
 
 pub struct SidebarView {
     clip: WidthClip,
     fold_icon: PanelIcon,
+    /// Folder rows of the last render: row widget and, when expanded, its revealer + chevron.
+    folders: std::cell::RefCell<std::collections::HashMap<FolderId, FolderWidgets>>,
     /// Icon of the folded layout's expand button (rebuilt with the layout).
     unfold_icon: std::cell::RefCell<Option<PanelIcon>>,
     root: gtk::Box,
@@ -199,6 +205,7 @@ impl SidebarView {
             clip,
             fold_icon,
             unfold_icon: std::cell::RefCell::new(None),
+            folders: std::cell::RefCell::new(std::collections::HashMap::new()),
             root,
             body,
             nav_buttons,
@@ -290,6 +297,7 @@ impl SidebarView {
         self.top_spacer.set_visible(!folded);
         self.back.set_sensitive(nav.can_back);
         self.forward.set_sensitive(nav.can_forward);
+        self.folders.borrow_mut().clear();
         while let Some(child) = self.body.first_child() {
             self.body.remove(&child);
         }
@@ -448,23 +456,20 @@ impl SidebarView {
     }
 
     fn folder(&self, s: &Sidebar, f: &Folder, active: Option<TabId>, folded: bool, icons: &Icons) -> gtk::Widget {
-        let col = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .build();
+        let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let header = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(8)
             .margin_start(8)
             .margin_end(8)
             .build();
+        let chevron = gtk::Image::from_icon_name("pan-end-symbolic");
+        chevron.add_css_class("chevron");
+        if f.open {
+            chevron.add_css_class("open");
+        }
         if !folded {
-            let chevron = if f.open {
-                "pan-down-symbolic"
-            } else {
-                "pan-end-symbolic"
-            };
-            header.append(&gtk::Image::from_icon_name(chevron));
+            header.append(&chevron);
         }
         header.append(&gtk::Image::from_icon_name("cesar-folder"));
         if !folded {
@@ -494,25 +499,180 @@ impl SidebarView {
             .tooltip_text(format!("{} · {} abas", f.name, f.tabs.len()))
             .build();
         let id = f.id;
-        emit(&self.on_action, &button, move || SidebarAction::ToggleFolder(id));
+        if folded {
+            emit(&self.on_action, &button, move || SidebarAction::ShowFolder(id));
+        } else {
+            emit(&self.on_action, &button, move || SidebarAction::ToggleFolder(id));
+        }
         let bin = hover_bin(ROW_RADIUS, None);
         bin.set_child(Some(&button));
         self.on_right_click(&bin, MenuTarget::Folder(id));
         col.append(&bin);
-        if f.open && !folded {
+        if !folded {
             let tabs = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
                 .spacing(2)
                 .margin_start(16)
+                .margin_top(2)
                 .build();
             for &tid in &f.tabs {
                 if let Some(tab) = s.tab(tid) {
                     tabs.append(&self.tab_row(tab, active == Some(tid), folded, icons));
                 }
             }
-            col.append(&tabs);
+            if f.tabs.is_empty() {
+                tabs.append(
+                    &gtk::Label::builder()
+                        .label("Pasta vazia")
+                        .xalign(0.0)
+                        .margin_start(10)
+                        .height_request(30)
+                        .css_classes(["muted-action"])
+                        .build(),
+                );
+            }
+            let revealer = gtk::Revealer::builder()
+                .child(&tabs)
+                .reveal_child(f.open)
+                .transition_type(gtk::RevealerTransitionType::SlideDown)
+                .transition_duration(FOLDER_OPEN_MS)
+                .build();
+            col.append(&revealer);
+            self.folders
+                .borrow_mut()
+                .insert(id, (bin.clone().upcast(), Some((revealer, chevron))));
+        } else {
+            self.folders.borrow_mut().insert(id, (bin.clone().upcast(), None));
         }
         col.upcast()
+    }
+
+    /// Animates a folder open/closed in place (expanded sidebar). False if it is not shown.
+    pub fn animate_folder(&self, id: FolderId, open: bool) -> bool {
+        let folders = self.folders.borrow();
+        let Some((_, Some((revealer, chevron)))) = folders.get(&id) else {
+            return false;
+        };
+        revealer.set_transition_duration(if open { FOLDER_OPEN_MS } else { FOLDER_CLOSE_MS });
+        revealer.set_reveal_child(open);
+        if open {
+            chevron.add_css_class("open");
+        } else {
+            chevron.remove_css_class("open");
+        }
+        true
+    }
+
+    /// The folder's row, to anchor popovers (rename, folded tab list) to it.
+    pub fn folder_anchor(&self, id: FolderId) -> Option<gtk::Widget> {
+        self.folders.borrow().get(&id).map(|(w, _)| w.clone())
+    }
+
+    /// Popover listing a folder's tabs, growing from the folder row (folded sidebar).
+    pub fn show_folder_tabs(&self, id: FolderId, s: &Sidebar, icons: &Icons) {
+        let (Some(anchor), Some(folder)) = (self.folder_anchor(id), s.folders().iter().find(|f| f.id == id)) else {
+            return;
+        };
+        let list = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(6)
+            .margin_end(6)
+            .width_request(240)
+            .build();
+        list.append(
+            &gtk::Label::builder()
+                .label(&folder.name)
+                .xalign(0.0)
+                .margin_start(8)
+                .margin_bottom(4)
+                .css_classes(["folder-name"])
+                .build(),
+        );
+        let popover = gtk::Popover::builder()
+            .child(&list)
+            .position(gtk::PositionType::Right)
+            .has_arrow(false)
+            .build();
+        for &tid in &folder.tabs {
+            let Some(tab) = s.tab(tid) else { continue };
+            let row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(10)
+                .margin_start(8)
+                .build();
+            row.append(&favicon(tab, 16, "favicon-letter", icons.get(&tid)));
+            row.append(
+                &gtk::Label::builder()
+                    .label(tab.display_title())
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(pango::EllipsizeMode::End)
+                    .max_width_chars(1)
+                    .css_classes(["tab-title"])
+                    .build(),
+            );
+            let button = gtk::Button::builder()
+                .child(&row)
+                .css_classes(["flat"])
+                .height_request(34)
+                .build();
+            let on = self.on_action.clone();
+            let pop = popover.downgrade();
+            button.connect_clicked(move |_| {
+                if let Some(p) = pop.upgrade() {
+                    p.popdown();
+                }
+                on(SidebarAction::Activate(tid));
+            });
+            let bin = hover_bin(ROW_RADIUS, None);
+            bin.set_child(Some(&button));
+            list.append(&bin);
+        }
+        if folder.tabs.is_empty() {
+            list.append(
+                &gtk::Label::builder()
+                    .label("Pasta vazia")
+                    .xalign(0.0)
+                    .margin_start(8)
+                    .css_classes(["muted-action"])
+                    .build(),
+            );
+        }
+        popover.set_parent(&anchor);
+        popover.connect_closed(|p| {
+            let p = p.clone();
+            gtk::glib::idle_add_local_once(move || p.unparent());
+        });
+        popover.popup();
+    }
+
+    /// Inline rename field in a popover growing from the folder row.
+    pub fn show_rename(&self, id: FolderId, current: &str, on_done: impl Fn(String) + 'static) {
+        let Some(anchor) = self.folder_anchor(id) else { return };
+        let entry = gtk::Entry::builder().text(current).width_chars(22).build();
+        let popover = gtk::Popover::builder()
+            .child(&entry)
+            .position(gtk::PositionType::Bottom)
+            .has_arrow(false)
+            .build();
+        let pop = popover.downgrade();
+        entry.connect_activate(move |e| {
+            on_done(e.text().to_string());
+            if let Some(p) = pop.upgrade() {
+                p.popdown();
+            }
+        });
+        popover.set_parent(&anchor);
+        popover.connect_closed(|p| {
+            let p = p.clone();
+            gtk::glib::idle_add_local_once(move || p.unparent());
+        });
+        popover.popup();
+        entry.grab_focus();
+        entry.select_region(0, -1);
     }
 
     /// Folded "Nova aba": a plus inside a dashed squircle.
