@@ -15,12 +15,29 @@ use super::squircle_bin::SquircleBin;
 use crate::engine::Engine;
 use crate::model::{FolderId, Sidebar, TabId};
 use crate::profile::profile_paths;
+use crate::profiles::{BlockLevel, DEFAULT_ID, Profile, Profiles};
 use crate::sleep::{AwakeTab, SleepPolicy, tabs_to_sleep};
 use crate::store::Store;
-use crate::url_input::{SearchEngine, site_key};
+use crate::url_input::site_key;
 use crate::webkit_factory::WebKitFactory;
 
-const DEFAULT_PROFILE: &str = "pessoal";
+fn profiles_file() -> std::path::PathBuf {
+    gtk::glib::user_data_dir().join("cesar").join("profiles.json")
+}
+
+/// Paths, session store and saved sidebar of a profile.
+fn open_profile(id: &str) -> (crate::profile::ProfilePaths, Option<Store>, Sidebar) {
+    let paths = profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), id)
+        .or_else(|_| profile_paths(&gtk::glib::user_data_dir(), &gtk::glib::user_cache_dir(), DEFAULT_ID))
+        .expect("default profile id is valid");
+    match Store::open_and_load(&paths.db) {
+        Ok((st, sidebar)) => (paths, Some(st), sidebar),
+        Err(e) => {
+            gtk::glib::g_warning!("cesar", "cannot open session store: {e:?}");
+            (paths, None, Sidebar::new())
+        }
+    }
+}
 const EMPTY_PAGE: &str = "empty";
 const MIDDLE_BUTTON: u32 = 2;
 const HISTORY_PANEL_LIMIT: usize = 500;
@@ -82,6 +99,13 @@ struct Inner {
     tab_cycle: RefCell<Option<(Vec<TabId>, usize)>>,
     /// Spotlight-style search and command palette.
     palette: Palette,
+    /// All profiles and the one this window shows.
+    profiles: RefCell<Profiles>,
+    profile: RefCell<Profile>,
+    /// Last compiled content-blocker filter (re-applied when the profile changes).
+    filter: RefCell<Option<webkit6::UserContentFilter>>,
+    /// CSS carrying the profile colour (load bar).
+    accent_css: gtk::CssProvider,
     history_panel: HistoryPanel,
     /// The open right-click menu, parented to the sidebar.
     menu: RefCell<Option<gtk::PopoverMenu>>,
@@ -95,19 +119,13 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
     load_css();
 
-    let paths = profile_paths(
-        &gtk::glib::user_data_dir(),
-        &gtk::glib::user_cache_dir(),
-        DEFAULT_PROFILE,
-    )
-    .expect("default profile id is valid");
-    let (store, restored) = match Store::open_and_load(&paths.db) {
-        Ok((st, sidebar)) => (Some(st), sidebar),
-        Err(e) => {
-            gtk::glib::g_warning!("cesar", "cannot open session store: {e:?}");
-            (None, Sidebar::new())
-        }
-    };
+    let profiles_path = profiles_file();
+    let profiles = Profiles::load(&profiles_path);
+    let profile = profiles.get(&profiles.last).unwrap_or(&profiles.list[0]).clone();
+    let _ = profiles.save(&profiles_path);
+    let (paths, store, restored) = open_profile(&profile.id);
+    let factory = WebKitFactory::new(&paths);
+    factory.set_blocking(profile.block != BlockLevel::Off);
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -205,7 +223,11 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             load_bar: load_bar.clone(),
             sidebar_view,
             sidebar: RefCell::new(restored),
-            engine: RefCell::new(Engine::new(WebKitFactory::new(&paths))),
+            engine: RefCell::new(Engine::new(factory)),
+            profiles: RefCell::new(profiles),
+            profile: RefCell::new(profile.clone()),
+            filter: RefCell::new(None),
+            accent_css: gtk::CssProvider::new(),
             folded: Cell::new(false),
             store: RefCell::new(store),
             save_source: RefCell::new(None),
@@ -232,6 +254,14 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     inner.toasts.set_child(Some(&root));
     window.set_content(Some(&inner.toasts));
     install_shortcuts(&inner);
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &inner.accent_css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+        );
+    }
+    apply_accent(&inner);
     install_menu_actions(&inner);
     let weak = Rc::downgrade(&inner);
     let data_home = gtk::glib::user_data_dir().join("cesar");
@@ -803,7 +833,8 @@ fn palette_items(inner: &Shared, mode: PaletteMode, query: &str) -> Vec<PaletteI
     };
     let icons = inner.icons.borrow();
     let mut last_section: Option<&'static str> = None;
-    crate::search::rank(query, &hits, &history, SearchEngine::DuckDuckGo)
+    let engine = inner.profile.borrow().engine;
+    crate::search::rank(query, &hits, &history, engine)
         .into_iter()
         .map(|row| {
             let (title, detail, section, icon, pick) = match row {
@@ -1117,6 +1148,7 @@ fn show_active(inner: &Shared) {
 
 /// Uses a (re)compiled content-blocker filter for new pages and the pages already open.
 fn apply_filter(inner: &Shared, filter: webkit6::UserContentFilter) {
+    inner.filter.replace(Some(filter.clone()));
     let engine = inner.engine.borrow();
     engine.factory().set_filter(filter.clone());
     let on = engine.factory().blocking();
@@ -1128,6 +1160,59 @@ fn apply_filter(inner: &Shared, filter: webkit6::UserContentFilter) {
             }
         }
     }
+}
+
+/// Switches the window to another profile: saves the current session, drops every
+/// page, then loads the profile's own store, session (cookies, cache), tabs and colour.
+fn switch_profile(inner: &Shared, id: &str) {
+    if inner.profile.borrow().id == id {
+        return;
+    }
+    let Some(profile) = inner.profiles.borrow().get(id).cloned() else {
+        return;
+    };
+    save_now(inner);
+    if let Some(t) = inner.current_toast.take() {
+        t.dismiss();
+    }
+    inner.palette.close();
+    inner.history_panel.hide();
+    for tab in inner.engine.borrow().ids() {
+        drop_view(inner, tab);
+    }
+    let (paths, store, sidebar) = open_profile(&profile.id);
+    let factory = WebKitFactory::new(&paths);
+    factory.set_blocking(profile.block != BlockLevel::Off);
+    if let Some(f) = inner.filter.borrow().as_ref() {
+        factory.set_filter(f.clone());
+    }
+    inner.engine.replace(Engine::new(factory));
+    inner.store.replace(store);
+    inner.sidebar.replace(sidebar);
+    inner.icons.borrow_mut().clear();
+    inner.icons_requested.borrow_mut().clear();
+    inner.icon_sites.borrow_mut().clear();
+    inner.last_used.borrow_mut().clear();
+    inner.tab_cycle.replace(None);
+    inner.profile.replace(profile.clone());
+    {
+        let mut profiles = inner.profiles.borrow_mut();
+        profiles.last = profile.id.clone();
+        let _ = profiles.save(&profiles_file());
+    }
+    apply_accent(inner);
+    refresh(inner);
+}
+
+/// Paints the profile colour on the sidebar accents and the load bar.
+fn apply_accent(inner: &Shared) {
+    let color = inner.profile.borrow().color.clone();
+    if let Ok(rgba) = gtk::gdk::RGBA::parse(&color) {
+        inner.sidebar_view.set_accent(rgba);
+    }
+    inner.accent_css.load_from_string(&format!(
+        "progressbar.load-bar > trough > progress {{ background-color: {color}; }}"
+    ));
 }
 
 /// Unloads the pages of idle tabs (see `SleepPolicy`); they reload when shown again.

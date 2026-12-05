@@ -71,6 +71,8 @@ pub struct SidebarView {
     back: gtk::Button,
     forward: gtk::Button,
     on_action: OnAction,
+    /// Profile colour for active pin ring, drop indicator and the profile dot.
+    accent: std::cell::Cell<gdk::RGBA>,
     /// While the fold animation runs, `render` must not reset the width.
     animating: std::cell::Cell<bool>,
 }
@@ -221,6 +223,7 @@ impl SidebarView {
             forward,
             on_action,
             animating: std::cell::Cell::new(false),
+            accent: std::cell::Cell::new(accent()),
         }
     }
 
@@ -268,13 +271,14 @@ impl SidebarView {
         });
         // Drop indicator: accent squircle border (CSS can't draw on SquircleBin), else CSS.
         let saved: Rc<std::cell::Cell<Option<(gdk::RGBA, f32)>>> = Rc::new(std::cell::Cell::new(None));
+        let accent_color = self.accent.get();
         let (w, keep) = (widget.as_ref().downgrade(), saved.clone());
         target.connect_enter(move |_, _, _| {
             if let Some(w) = w.upgrade() {
                 match w.downcast_ref::<SquircleBin>() {
                     Some(b) => {
                         keep.set(b.border());
-                        b.set_border(Some((accent(), 1.5)));
+                        b.set_border(Some((accent_color, 1.5)));
                     }
                     None => w.add_css_class("drop-target"),
                 }
@@ -331,6 +335,14 @@ impl SidebarView {
         if let Some(icon) = self.unfold_icon.borrow().as_ref() {
             icon.animate_expanded(expanded);
         }
+    }
+
+    pub fn set_accent(&self, color: gdk::RGBA) {
+        self.accent.set(color);
+    }
+
+    pub fn accent(&self) -> gdk::RGBA {
+        self.accent.get()
     }
 
     pub fn set_animating(&self, on: bool) {
@@ -480,7 +492,7 @@ impl SidebarView {
             let bin = SquircleBin::new(PIN_RADIUS);
             bin.set_background(Some(if is_active { selected_bg() } else { pin_bg() }));
             if is_active {
-                bin.set_border(Some((accent(), 1.0)));
+                bin.set_border(Some((self.accent.get(), 1.0)));
             }
             let button = gtk::Button::builder()
                 .child(&favicon(tab, 20, "pin-letter", icons.get(&id)))
