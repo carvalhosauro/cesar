@@ -16,7 +16,7 @@ use super::profile_menu::{ProfileMenu, ProfilePick};
 use super::sidebar_view::{Icons, MenuTarget, NavState, SidebarAction, SidebarView};
 use super::squircle_bin::SquircleBin;
 use crate::agent::protocol::{Content, Reply};
-use crate::agent::tools::Call;
+use crate::agent::tools::{Call, NavTarget};
 use crate::engine::Engine;
 use crate::model::{FolderId, Sidebar, TabId};
 use crate::profile::{profile_paths, remove_profile_dirs};
@@ -44,6 +44,8 @@ fn open_profile(id: &str) -> (crate::profile::ProfilePaths, Option<Store>, Sideb
     }
 }
 const EMPTY_PAGE: &str = "empty";
+/// How long agent navigation waits for a page to finish loading.
+const AGENT_LOAD_TIMEOUT_S: u32 = 30;
 /// Wait before deleting a removed profile's folders (its network session shuts down).
 const PROFILE_DELETE_DELAY_S: u32 = 3;
 const MIDDLE_BUTTON: u32 = 2;
@@ -1915,9 +1917,117 @@ pub(crate) fn agent_dispatch(app: &adw::Application, call: Call, done: Done) {
                 .collect();
             done(text_reply(serde_json::Value::Array(tabs).to_string()));
         }
+        Call::TabOpen { url } => {
+            let engine = inner.profile.borrow().engine;
+            let target = url
+                .as_deref()
+                .and_then(|u| crate::url_input::normalize_input(u, engine))
+                .unwrap_or_else(|| "about:blank".into());
+            let id = inner.sidebar.borrow_mut().new_tab(&target);
+            refresh(&inner);
+            wait_load(&inner, id, done);
+        }
+        Call::TabClose { tab } => match agent_tab(&inner, Some(tab)) {
+            Ok(id) => {
+                handle(&inner, SidebarAction::Close(id));
+                done(text_reply(format!("Aba {tab} fechada")));
+            }
+            Err(e) => done(Reply::Err(e)),
+        },
+        Call::Navigate { tab, to } => {
+            let view = match agent_tab(&inner, tab).map(|id| (id, agent_view(&inner, id))) {
+                Ok((id, Some(v))) => (id, v),
+                Ok((_, None)) => return done(Reply::Err("A aba não pôde ser carregada".into())),
+                Err(e) => return done(Reply::Err(e)),
+            };
+            let (id, view) = view;
+            match to {
+                NavTarget::Url(u) => {
+                    let engine = inner.profile.borrow().engine;
+                    let Some(url) = crate::url_input::normalize_input(&u, engine) else {
+                        return done(Reply::Err("URL vazia".into()));
+                    };
+                    inner.sidebar.borrow_mut().set_url(id, &url);
+                    view.load_uri(&url);
+                }
+                NavTarget::Back if view.can_go_back() => view.go_back(),
+                NavTarget::Forward if view.can_go_forward() => view.go_forward(),
+                NavTarget::Back | NavTarget::Forward => {
+                    return done(Reply::Err("Não há página para onde ir no histórico desta aba".into()));
+                }
+                NavTarget::Reload => view.reload(),
+            }
+            wait_load(&inner, id, done);
+        }
         other => {
-            let _ = agent_tab(&inner, None);
             done(Reply::Err(format!("ainda não implementado: {other:?}")));
         }
+    }
+}
+
+/// Makes `id` the active tab of the agent window (so the user sees what the agent
+/// does) and returns its page, creating it if the tab was asleep.
+fn agent_view(inner: &Shared, id: TabId) -> Option<webkit6::WebView> {
+    if inner.sidebar.borrow().active() != Some(id) {
+        inner.sidebar.borrow_mut().activate(id);
+        refresh(inner);
+    } else if !inner.engine.borrow().has_view(id) {
+        refresh(inner);
+    }
+    inner.engine.borrow().view(id).cloned()
+}
+
+fn page_summary(id: TabId, view: &webkit6::WebView) -> String {
+    serde_json::json!({
+        "tab": id.0,
+        "url": view.uri().map(|u| u.to_string()).unwrap_or_default(),
+        "title": view.title().map(|t| t.to_string()).unwrap_or_default(),
+    })
+    .to_string()
+}
+
+/// Replies once the page of `id` finishes loading, after `AGENT_LOAD_TIMEOUT_S`
+/// (with a note), or with an error if the user presses Parar meanwhile.
+fn wait_load(inner: &Shared, id: TabId, done: Done) {
+    let Some(view) = agent_view(inner, id) else {
+        return done(Reply::Err("A aba não pôde ser carregada".into()));
+    };
+    if !view.is_loading() {
+        return done(text_reply(page_summary(id, &view)));
+    }
+    let slot: Rc<RefCell<Option<Done>>> = Rc::new(RefCell::new(Some(done)));
+    let handler: Rc<RefCell<Option<gtk::glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+    let finish = {
+        let (slot, handler, view) = (slot.clone(), handler.clone(), view.downgrade());
+        Rc::new(move |reply: Reply| {
+            if let Some(done) = slot.take() {
+                if let (Some(h), Some(v)) = (handler.take(), view.upgrade()) {
+                    v.disconnect(h);
+                }
+                done(reply);
+            }
+        })
+    };
+    let f = finish.clone();
+    let h = view.connect_load_changed(move |v, event| {
+        if event == webkit6::LoadEvent::Finished {
+            f(text_reply(page_summary(id, v)));
+        }
+    });
+    handler.replace(Some(h));
+    let (f, v) = (finish.clone(), view.downgrade());
+    gtk::glib::timeout_add_seconds_local_once(AGENT_LOAD_TIMEOUT_S, move || {
+        if let Some(v) = v.upgrade() {
+            f(text_reply(format!(
+                "{} (ainda carregando após {AGENT_LOAD_TIMEOUT_S} s)",
+                page_summary(id, &v)
+            )));
+        } else {
+            f(Reply::Err("A aba foi fechada".into()));
+        }
+    });
+    if let Some(bar) = &inner.agent_bar {
+        let f = finish.clone();
+        bar.connect_stop(move || f(Reply::Err("O usuário parou o agente no Cesar".into())));
     }
 }

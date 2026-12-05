@@ -122,7 +122,9 @@ impl AgentBar {
         if let Some(cb) = self.state.pending.take() {
             cb(false);
         }
-        for f in self.state.on_stop.borrow().iter() {
+        // Drained: each waiting call registered itself once.
+        let waiting = self.state.on_stop.take();
+        for f in waiting {
             f();
         }
         self.label.set_label("Agente parado");
