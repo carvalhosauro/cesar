@@ -58,6 +58,16 @@ fn owned_frames_are_encoded_without_a_copy() {
 }
 
 #[test]
+fn finishing_without_frames_never_deletes_a_file_it_did_not_create() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("out.webm");
+    std::fs::write(&path, b"existing").expect("write");
+    let enc = Encoder::start(&path, 320, 180, 15).expect("start");
+    assert_eq!(enc.finish(), Ok(0));
+    assert!(path.exists(), "a file that was already there must not be deleted");
+}
+
+#[test]
 fn finishing_without_frames_reports_zero_and_leaves_no_file() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("out.webm");

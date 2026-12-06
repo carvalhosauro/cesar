@@ -30,9 +30,37 @@ fn even(v: u64) -> u32 {
 pub fn output_path(dir: &Path, stamp: &str) -> PathBuf {
     dir.join(format!("cesar-{stamp}.webm"))
 }
+
+/// `output_path`, ou `cesar-<stamp>-2.webm`, `-3`… enquanto o nome já existir: duas
+/// gravações no mesmo segundo não podem dividir (nem apagar) o mesmo arquivo.
+pub fn unique_path(dir: &Path, stamp: &str) -> PathBuf {
+    let base = output_path(dir, stamp);
+    if !base.exists() {
+        return base;
+    }
+    (2u32..)
+        .map(|n| dir.join(format!("cesar-{stamp}-{n}.webm")))
+        .find(|p| !p.exists())
+        .unwrap_or(base)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unique_path_keeps_the_base_name_when_free() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(unique_path(dir.path(), "s"), dir.path().join("cesar-s.webm"));
+    }
+
+    #[test]
+    fn unique_path_numbers_names_already_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cesar-s.webm"), b"x").unwrap();
+        assert_eq!(unique_path(dir.path(), "s"), dir.path().join("cesar-s-2.webm"));
+        std::fs::write(dir.path().join("cesar-s-2.webm"), b"x").unwrap();
+        assert_eq!(unique_path(dir.path(), "s"), dir.path().join("cesar-s-3.webm"));
+    }
 
     #[test]
     fn fit_keeps_small_pages() {

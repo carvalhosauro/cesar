@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::record::encoder::Encoder;
-use crate::record::{FPS, MAX_SECONDS, Recorder, fit, output_path};
+use crate::record::{FPS, MAX_SECONDS, Recorder, fit, unique_path};
 
 /// Capture period: ~15 frames per second.
 const TICK: Duration = Duration::from_millis(66);
@@ -231,7 +231,7 @@ fn new_file_path() -> Result<PathBuf, String> {
     let stamp = gtk::glib::DateTime::now_local()
         .and_then(|d| d.format("%Y-%m-%d-%H%M%S"))
         .map_err(|e| format!("Não foi possível ler a hora local: {e}"))?;
-    Ok(output_path(&dir, &stamp))
+    Ok(unique_path(&dir, &stamp))
 }
 
 /// Quitting the app finishes the recording too (registered once per process).

@@ -28,6 +28,8 @@ pub struct Encoder {
     fps: u32,
     current: (u32, u32),
     path: PathBuf,
+    /// The file did not exist before `start`: only then may an empty recording delete it.
+    created: bool,
     /// Frames handed to the source so far.
     frames: u64,
 }
@@ -76,6 +78,7 @@ impl Encoder {
         encoder_element: &str,
     ) -> Result<Encoder, String> {
         init_gstreamer()?;
+        let created = !path.exists();
         let desc = format!(
             "appsrc name=src is-live=true format=time do-timestamp=false \
              ! videoconvert ! videoscale ! capsfilter name=size \
@@ -121,6 +124,7 @@ impl Encoder {
             fps,
             current: (width, height),
             path: path.to_path_buf(),
+            created,
             frames: 0,
         })
     }
@@ -163,6 +167,9 @@ impl Encoder {
         if self.frames == 0 {
             // Best effort: nothing was encoded, the pipeline only holds the empty file.
             let _ = self.pipeline.set_state(gst::State::Null);
+            if !self.created {
+                return Ok(0);
+            }
             return match std::fs::remove_file(&self.path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
                     "Não foi possível apagar o arquivo vazio {}: {e}",
