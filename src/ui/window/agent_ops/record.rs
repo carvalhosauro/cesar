@@ -36,6 +36,8 @@ struct Session {
     tab: TabId,
     badge: bool,
     started: Instant,
+    /// When the recording stops by itself (`MAX_SECONDS`, shorter in tests).
+    limit: Duration,
     /// A capture (cursor step, then snapshot) was started and has not come back yet.
     pending: bool,
     generation: u64,
@@ -51,9 +53,18 @@ enum Tick {
     Stop,
 }
 
+/// The recording's time limit in seconds.
+fn max_seconds() -> u64 {
+    // Tests shorten the limit; users always get the full five minutes.
+    std::env::var("CESAR_RECORD_MAX_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(MAX_SECONDS)
+}
+
 /// The time limit wins over everything; a snapshot still in flight skips the tick.
-fn tick_action(elapsed: Duration, snapshot_pending: bool) -> Tick {
-    if elapsed >= Duration::from_secs(MAX_SECONDS) {
+fn tick_action(elapsed: Duration, limit: Duration, snapshot_pending: bool) -> Tick {
+    if elapsed >= limit {
         Tick::Stop
     } else if snapshot_pending {
         Tick::Skip
@@ -145,6 +156,7 @@ fn begin(inner: &Shared, tab: Option<u64>, badge: bool) -> Result<PathBuf, Strin
             tab: id,
             badge,
             started: Instant::now(),
+            limit: Duration::from_secs(max_seconds()),
             pending: false,
             generation: rec.generation,
             timer: None,
@@ -205,7 +217,7 @@ fn tick(weak: &std::rc::Weak<Inner>, generation: u64) -> gtk::glib::ControlFlow 
         let Some(s) = rec.session.as_mut().filter(|s| s.generation == generation) else {
             return gtk::glib::ControlFlow::Break;
         };
-        let view = match tick_action(s.started.elapsed(), s.pending) {
+        let view = match tick_action(s.started.elapsed(), s.limit, s.pending) {
             Tick::Skip => {
                 crate::perf::count(|c| c.record_skipped += 1);
                 return gtk::glib::ControlFlow::Continue;
@@ -375,22 +387,26 @@ pub(in crate::ui::window) fn stop(inner: &Shared, done: Done) {
 mod tests {
     use super::*;
 
+    const LIMIT: Duration = Duration::from_secs(MAX_SECONDS);
+
     #[test]
     fn tick_captures_when_no_snapshot_is_pending() {
-        assert_eq!(tick_action(Duration::from_secs(1), false), Tick::Capture);
+        assert_eq!(tick_action(Duration::from_secs(1), LIMIT, false), Tick::Capture);
     }
 
     #[test]
     fn tick_skips_while_the_previous_snapshot_is_pending() {
-        assert_eq!(tick_action(Duration::from_secs(1), true), Tick::Skip);
+        assert_eq!(tick_action(Duration::from_secs(1), LIMIT, true), Tick::Skip);
     }
 
     #[test]
     fn tick_stops_at_the_time_limit_even_with_a_pending_snapshot() {
-        let limit = Duration::from_secs(MAX_SECONDS);
-        assert_eq!(tick_action(limit, false), Tick::Stop);
-        assert_eq!(tick_action(limit, true), Tick::Stop);
-        assert_eq!(tick_action(limit - Duration::from_millis(1), false), Tick::Capture);
+        assert_eq!(tick_action(LIMIT, LIMIT, false), Tick::Stop);
+        assert_eq!(tick_action(LIMIT, LIMIT, true), Tick::Stop);
+        assert_eq!(
+            tick_action(LIMIT - Duration::from_millis(1), LIMIT, false),
+            Tick::Capture
+        );
     }
 
     #[test]
