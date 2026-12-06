@@ -194,6 +194,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dropped_counts_only_intervals_over_the_threshold() {
+        let mut f = FrameStats::default();
+        for us in [10, 20, 30, 40] {
+            f.record_interval(us);
+        }
+        assert_eq!(f.dropped(20), 2);
+    }
+
+    #[test]
+    fn startup_time_survives_a_counter_reset() {
+        mark_start();
+        mark_first_frame();
+        assert!(snapshot(true)["startup_ms"].is_u64());
+        assert!(snapshot(false)["startup_ms"].is_u64());
+    }
+
+    #[test]
     fn histogram_percentiles() {
         let mut h = Histogram::default();
         for us in (1..=100).rev() {

@@ -103,6 +103,8 @@ mod tests {
     fn policy_scales_with_ram() {
         let small = policy_for(7_680, Pressure::None);
         assert_eq!((small.max_awake, small.idle_after), (4, Duration::from_secs(300)));
+        // Exactly 8 GB counts as small.
+        assert_eq!(policy_for(8 * 1024, Pressure::None).max_awake, 4);
         let big = policy_for(16_384, Pressure::None);
         assert_eq!((big.max_awake, big.idle_after), (6, Duration::from_secs(600)));
     }

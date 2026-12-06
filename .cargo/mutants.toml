@@ -13,4 +13,8 @@ timeout_multiplier = 3.0
 exclude_re = [
     'src/zoom\.rs:13:\d+: replace > with >= in step',
     'src/zoom\.rs:20:\d+: replace < with <= in step',
+    # Reads the process environment; tests can't set it (`set_var` is unsafe in edition 2024
+    # and the crate forbids unsafe). `sanitize` holds the logic and is tested; agent-smoke.py
+    # runs a named instance end to end.
+    'src/instance\.rs:\d+:\d+: replace name -> Option<String>',
 ]

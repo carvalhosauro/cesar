@@ -386,3 +386,41 @@ fn busy_database_is_an_error_not_corruption() {
     locker.execute_batch("COMMIT").unwrap();
     assert_eq!(Store::open(&path).unwrap().load().unwrap().loose().len(), 1);
 }
+
+fn history_rows(d: &tempfile::TempDir) -> i64 {
+    rusqlite::Connection::open(d.path().join("cesar.db"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM history", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn repeat_visit_updates_the_row_until_30_minutes_pass() {
+    let (d, mut st) = fresh();
+    st.add_visit("https://a.com/", "A", 1000).unwrap();
+    st.add_visit("https://a.com/", "A2", 1060).unwrap();
+    assert_eq!(history_rows(&d), 1);
+    // Exactly 30 minutes after the last visit is a new visit.
+    st.add_visit("https://a.com/", "A3", 1060 + 30 * 60).unwrap();
+    assert_eq!(history_rows(&d), 2);
+}
+
+#[test]
+fn has_queued_visits_until_flushed() {
+    let (_d, mut st) = fresh();
+    assert!(!st.has_queued_visits());
+    st.queue_visit("https://a.com/", "A", 1000);
+    assert!(st.has_queued_visits());
+    st.flush_visits().unwrap();
+    assert!(!st.has_queued_visits());
+}
+
+#[test]
+fn clear_history_since_drops_queued_visits_at_that_second() {
+    let (_d, mut st) = fresh();
+    st.queue_visit("https://before.com/", "Before", 499);
+    st.queue_visit("https://at.com/", "At", 500);
+    st.clear_history(Some(500)).unwrap();
+    let urls: Vec<String> = st.recent_history(10).unwrap().into_iter().map(|h| h.url).collect();
+    assert_eq!(urls, ["https://before.com/"]);
+}

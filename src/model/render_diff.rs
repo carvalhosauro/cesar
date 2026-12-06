@@ -133,6 +133,18 @@ mod tests {
     }
 
     #[test]
+    fn row_reports_what_the_tab_shows() {
+        let (s, a, _, c) = three();
+        let snap = Snapshot::new(&s, false, 0, |id| (id == a).then_some(7), Some(a));
+        let row = snap.row(a).expect("row for a");
+        assert_eq!(
+            (row.url.as_str(), row.icon, row.working),
+            ("https://a.com", Some(7), true)
+        );
+        assert!(snap.row(c).is_some_and(|r| r.active && r.icon.is_none() && !r.working));
+    }
+
+    #[test]
     fn first_render_rebuilds() {
         let (s, ..) = three();
         assert_eq!(plan(None, &snap(&s)), RenderPlan::Rebuild);
