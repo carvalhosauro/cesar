@@ -253,6 +253,7 @@ fn read_dispatch(inner: &Shared, call: Call, done: Done) {
             let v = view.clone();
             page_call(&view, "__cesar.cursorVisible(false)", move |_| screenshot(v, done));
         }),
+        Call::RecordStart { .. } | Call::RecordStop => done.send(Reply::Err("gravação ainda não implementada".into())),
         Call::RunJs { tab, code } => with_page(inner, tab, done, move |_, view, done| {
             view.evaluate_javascript(&code, None, None, None::<&gtk::gio::Cancellable>, move |r| {
                 done.send(match r {

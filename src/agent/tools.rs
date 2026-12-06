@@ -47,6 +47,13 @@ pub enum Call {
     Screenshot {
         tab: Option<u64>,
     },
+    /// Starts recording the tab's page to a `.webm`.
+    RecordStart {
+        tab: Option<u64>,
+        badge: bool,
+    },
+    /// Stops the recording and returns the file path.
+    RecordStop,
     Click {
         tab: Option<u64>,
         r#ref: u32,
@@ -152,6 +159,16 @@ fn page_tools() -> Vec<ToolDef> {
             schema: schema(json!({}), &[]),
         },
         ToolDef {
+            name: "record_start",
+            description: "Start recording the tab's page to a .webm video (max 5 min; stops by itself at the limit). The Cesar badge overlay is off unless badge:true. Finish with record_stop.",
+            schema: schema(json!({"badge": {"type": "boolean"}}), &[]),
+        },
+        ToolDef {
+            name: "record_stop",
+            description: "Stop the recording started by record_start and return the path of the .webm file.",
+            schema: json!({"type": "object", "properties": {}}),
+        },
+        ToolDef {
             name: "click",
             description: "Click the element with this ref (from read_page). Submitting a form asks the user first.",
             schema: schema(json!({"ref": {"type": "integer"}}), &["ref"]),
@@ -230,6 +247,13 @@ fn flag(args: &Value, key: &str) -> bool {
     args.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
+fn opt_bool(args: &Value, key: &str) -> Result<bool, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(v) => v.as_bool().ok_or_else(|| format!("`{key}` must be a boolean")),
+    }
+}
+
 /// Upper bound of `perf_stats` `frames`: each one is a synchronous render on the UI thread.
 const MAX_PERF_FRAMES: u64 = 600;
 
@@ -241,6 +265,17 @@ fn parse_perf_stats(args: &Value) -> Call {
             .and_then(Value::as_u64)
             .map_or(0, |n| n.min(MAX_PERF_FRAMES) as u32),
         picture: flag(args, "picture"),
+    }
+}
+
+fn parse_nav_target(args: &Value) -> Result<NavTarget, String> {
+    match (args.get("url"), args.get("to").and_then(Value::as_str)) {
+        (Some(_), _) => Ok(NavTarget::Url(req_str(args, "url")?)),
+        (None, Some("back")) => Ok(NavTarget::Back),
+        (None, Some("forward")) => Ok(NavTarget::Forward),
+        (None, Some("reload")) => Ok(NavTarget::Reload),
+        (None, Some(other)) => Err(format!("`to` must be back, forward or reload, not `{other}`")),
+        (None, None) => Err("give `url` or `to`".into()),
     }
 }
 
@@ -258,23 +293,21 @@ pub fn parse_call(name: &str, args: &Value) -> Result<Call, String> {
         "tab_close" => Call::TabClose {
             tab: tab.ok_or("`tab` is required")?,
         },
-        "navigate" => {
-            let to = match (args.get("url"), args.get("to").and_then(Value::as_str)) {
-                (Some(_), _) => NavTarget::Url(req_str(args, "url")?),
-                (None, Some("back")) => NavTarget::Back,
-                (None, Some("forward")) => NavTarget::Forward,
-                (None, Some("reload")) => NavTarget::Reload,
-                (None, Some(other)) => return Err(format!("`to` must be back, forward or reload, not `{other}`")),
-                (None, None) => return Err("give `url` or `to`".into()),
-            };
-            Call::Navigate { tab, to }
-        }
+        "navigate" => Call::Navigate {
+            tab,
+            to: parse_nav_target(args)?,
+        },
         "read_page" => Call::ReadPage {
             tab,
             interactive_only: flag(args, "interactive_only"),
         },
         "get_text" => Call::GetText { tab },
         "screenshot" => Call::Screenshot { tab },
+        "record_start" => Call::RecordStart {
+            tab,
+            badge: opt_bool(args, "badge")?,
+        },
+        "record_stop" => Call::RecordStop,
         "click" => Call::Click {
             tab,
             r#ref: req_u32(args, "ref")?,
@@ -344,6 +377,8 @@ mod tests {
                 "read_page",
                 "get_text",
                 "screenshot",
+                "record_start",
+                "record_stop",
                 "click",
                 "type",
                 "press_key",
@@ -359,6 +394,35 @@ mod tests {
             assert_eq!(t.schema["type"], "object", "{}", t.name);
             assert!(!t.description.is_empty());
         }
+    }
+
+    #[test]
+    fn record_start_parses_badge_and_tab() {
+        assert_eq!(
+            parse_call("record_start", &json!({"badge": true, "tab": 3})),
+            Ok(Call::RecordStart {
+                tab: Some(3),
+                badge: true
+            })
+        );
+        assert_eq!(
+            parse_call("record_start", &json!({})),
+            Ok(Call::RecordStart {
+                tab: None,
+                badge: false
+            })
+        );
+    }
+
+    #[test]
+    fn record_start_rejects_a_non_boolean_badge() {
+        let err = parse_call("record_start", &json!({"badge": "sim"})).unwrap_err();
+        assert!(err.contains("badge"), "{err}");
+    }
+
+    #[test]
+    fn record_stop_takes_no_arguments() {
+        assert_eq!(parse_call("record_stop", &json!({})), Ok(Call::RecordStop));
     }
 
     #[test]
