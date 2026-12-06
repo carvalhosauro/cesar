@@ -31,6 +31,7 @@ If the gate truly cannot run (no display, no hardware), say so in the PR in thos
 | SQLite/`fsync` on the UI thread per event | 10–12 ms each on btrfs | queue (`Store::queue_visit`), ride the 4 s save |
 | Large `push_fill` clip/mask in a snapshot | 27 % of a core during video | rectangle clips; fill only small regions |
 | Tabs kept awake | 2 GB peaks | let `tab_sleep` run; never hold a view alive |
+| Recording code (`src/record/`, `agent_ops/record.rs`) checked only by the gate | `record` is not in `--quick`: the gate never reads the `record.*` budgets | run `python3 scripts/bench.py --no-build --repeat 3 record` by hand and compare with `record.*` in `budgets.json` |
 | New periodic timer or infinite CSS animation | wakeups while idle | add it to the table in `docs/performance.md` with owner and reason |
 
 ## Rationalizations

@@ -37,13 +37,14 @@ O Cesar precisa ser leve, e isso se prova com números. Este documento reúne os
 | `frame` | quadro da página da janela do agente renderizado fora da tela, 120 vezes | tempo por quadro (p50, p95) |
 | `animate` | dobrar a lateral com 20 abas, passo a passo fora da tela, 5 vezes | pior quadro, quadros acima de 16,7 ms |
 | `video` | vídeo 480p VP9 local, janela visível | CPU da árvore e da interface, quadros perdidos |
-| `record` | grava 20 s da `form.html` com um clique a cada 2 s (janela do agente minimizada), depois `record_stop` e 20 s parado | CPU da árvore e da interface, PSS, quadros gravados e pulados; `idle_after_*` = CPU e wakeups depois do `record_stop` |
+| `record` | grava 20 s da `form.html` com um clique a cada 2 s (janela do agente minimizada), depois `record_stop`, 8 s de espera e 60 s parado medidos (20 s com `--quick`), como o `idle1` | CPU da árvore e da interface, PSS, quadros gravados e pulados; `idle_after_*` = CPU e wakeups depois do `record_stop` |
 | `twenty` | 20 sites reais | pico, 90 s, 5 min, processos de página, gravações no banco |
 
 **Variáveis de ambiente:**
 - `CESAR_PERF=1` liga os contadores desde a abertura.
 - `CESAR_AGENT_VISIBLE=1` abre a janela do agente visível, sem minimizar (usada pelo cenário `video`).
 - `CESAR_RECORD_MAX_SECONDS=<n>` encurta o limite de 5 min da gravação (só para o smoke).
+- O `record` não entra no `--quick` e por isso o `perf-gate` não confere os orçamentos `record.*`. Ao mexer na gravação (`src/record/`, `agent_ops/record.rs`, o cursor no `agent_page.js`), rode `python3 scripts/bench.py --no-build --repeat 3 record` à mão e compare com esses orçamentos.
 - O cenário `record` grava em `~/.cache/cesar-bench/run/videos` (via `XDG_CONFIG_HOME` com um `user-dirs.dirs` próprio: o GLib ignora a variável `XDG_VIDEOS_DIR` sozinha) e apaga o arquivo.
 
 **Vídeo visível:** o KWin suspende janelas encobertas, e a página fica `hidden`. O cenário põe a janela do agente por cima (`keepAbove`) enquanto mede, e só consegue isso quando você não está usando outra janela; senão, o cenário é pulado com aviso.
@@ -121,7 +122,7 @@ Medições feitas antes deste plano, fora do repositório. Detalhes em `~/repo/m
 
 - **De onde vinha a memória:** o `vp9enc` guarda até 25 quadros à frente (`lag-in-frames`, padrão 25) e abre 8 threads. Medido fora do Cesar (`gst-launch-1.0`, 300 quadros 1020×784): RSS máximo 298 MB com o padrão, 137 MB com `lag-in-frames=0`, 125 MB com `lag-in-frames=0 threads=2`. Além disso, cada quadro (3,2 MB) era copiado uma vez a mais (`to_vec`) antes do GStreamer; agora os bytes do `TextureDownloader` vão direto quando não há preenchimento nas linhas.
 - **Memória durante a gravação:** a interface sobe ~100 MB no primeiro segundo e fica estável (antes ~270 MB). Uma página lenta não faz crescer além disso (smoke: < 50 MB entre 3 s e 7 s de gravação de `heavy.html`).
-- **Memória depois:** o `record_stop` não devolve tudo ao sistema. Quatro gravações seguidas de 8 s (sonda fora do bench, PSS da interface depois de cada uma): 130 → 160 → 204 → 264 → 307 MB (antes da correção: 132 → 174 → 395 → 624 → 845). Com `MALLOC_ARENA_MAX=1` a mesma sequência fica em 134 → 162 → 173 → 165 MB e para de crescer: é o malloc da glibc guardando as arenas das threads novas de cada pipeline, não um vazamento de objetos. Aceito: devolver isso exigiria `malloc_trim` (FFI, `unsafe`), que o projeto não usa.
+- **Memória depois:** o `record_stop` não devolve tudo ao sistema. Quatro gravações seguidas de 8 s (sonda fora do bench, PSS da interface depois de cada uma): 130 → 160 → 204 → 264 → 307 MB (antes da correção: 132 → 174 → 395 → 624 → 845). Com `MALLOC_ARENA_MAX=1` a mesma sequência fica em 134 → 162 → 173 → 165 MB e para de crescer: é o malloc da glibc guardando as arenas das threads novas de cada pipeline, não um vazamento de objetos. Aceito: devolver isso exigiria `malloc_trim` (FFI, `unsafe`), que o projeto não usa. **Rever** se as pessoas passarem a gravar mais que uns poucos vídeos por sessão do Cesar, ou se o que uma gravação deixa na interface passar de 45 MB no bench (`record.idle_after_ui_mb` menos `mem1.ui_mb`: hoje 118 − 93 ≈ 25 MB; na sonda de quatro gravações, +44, +60 e +43 MB a partir da segunda).
 - **Idle depois:** volta ao `idle1`. Numa versão do cenário com 5 s de espera e janela de 20 s deu 0,6 %: um resto passageiro do processo da página nos ~25 s seguintes ao `record_stop`, não um timer que ficou. Uma de seis execuções depois da correção deu 0,9 % (interface 0,63 %, 11 wakeups/s); as outras cinco, 0,0–0,23 %.
 - **Página lenta** (`heavy.html`, laço de 200 ms a cada 250 ms): ~100 quadros e ~24 pulados em 8 s; o vídeo mantém a velocidade real.
 - Tempo de quadro acima de 25 ms (`frames_over_25ms` do `perf_stats`) não serve aqui: ele mede só os quadros renderizados fora da tela pelo `perf_stats {frames}`/`perf_animate`, não a captura.
