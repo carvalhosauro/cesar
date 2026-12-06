@@ -1,0 +1,105 @@
+{
+ "schema": 1,
+ "date": "2026-12-06",
+ "commit": "1c7d8cd",
+ "dirty": false,
+ "label": "ab-ref-1",
+ "profile": "profiling",
+ "machine": {
+  "kernel": "7.3.3-100.fc43.x86_64",
+  "cpus": 8,
+  "ram_mb": 7669
+ },
+ "scenarios": {
+  "_failed": [],
+  "_skipped": [],
+  "render": {
+   "median": {
+    "render_p50_us": 6415,
+    "render_p95_us": 11825,
+    "render_max_us": 14598,
+    "rows_p95_us": 392,
+    "renders": 153,
+    "renders_full": 51,
+    "renders_rows": 102,
+    "saves": 2,
+    "save_skips": 1,
+    "save_p95_us": 317
+   },
+   "spread_pct": {
+    "render_p50_us": 4.3,
+    "render_p95_us": 4.6,
+    "render_max_us": 12.7,
+    "rows_p95_us": 27.0,
+    "renders": 0.0,
+    "renders_full": 0.0,
+    "renders_rows": 0.0,
+    "saves": 50.0,
+    "save_skips": 0.0,
+    "save_p95_us": 188.3
+   },
+   "runs": [
+    {
+     "render_p50_us": 6380,
+     "render_p95_us": 11803,
+     "render_max_us": 14930,
+     "rows_p95_us": 392,
+     "renders": 153,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 3,
+     "save_skips": 1,
+     "save_p95_us": 896
+    },
+    {
+     "render_p50_us": 6415,
+     "render_p95_us": 12351,
+     "render_max_us": 13073,
+     "rows_p95_us": 433,
+     "renders": 153,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 2,
+     "save_skips": 1,
+     "save_p95_us": 299
+    },
+    {
+     "render_p50_us": 6654,
+     "render_p95_us": 11825,
+     "render_max_us": 14598,
+     "rows_p95_us": 327,
+     "renders": 153,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 2,
+     "save_skips": 1,
+     "save_p95_us": 317
+    }
+   ]
+  },
+  "frame": {
+   "median": {
+    "frame_p50_us": 1036,
+    "frame_p95_us": 5754
+   },
+   "spread_pct": {
+    "frame_p50_us": 26.4,
+    "frame_p95_us": 6.2
+   },
+   "runs": [
+    {
+     "frame_p50_us": 959,
+     "frame_p95_us": 5754
+    },
+    {
+     "frame_p50_us": 1232,
+     "frame_p95_us": 5710
+    },
+    {
+     "frame_p50_us": 1036,
+     "frame_p95_us": 6066
+    }
+   ]
+  }
+ }
+}
