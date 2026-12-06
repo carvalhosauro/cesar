@@ -104,6 +104,10 @@ pub struct Counters {
     /// History visits written in batches.
     pub visits_flushed: u64,
     pub frames: FrameStats,
+    /// Agent recording: frames sent to the encoder / timer ticks skipped because the
+    /// previous page snapshot had not come back yet.
+    pub record_frames: u64,
+    pub record_skipped: u64,
     /// Process start to the first painted frame of the first window.
     pub startup_ms: Option<u64>,
 }
@@ -177,6 +181,8 @@ pub fn snapshot(reset: bool) -> Value {
             "frames": c.frames.frames(),
             "frames_over_25ms": c.frames.dropped(25_000),
             "worst_frame_us": c.frames.worst_us(),
+            "record_frames": c.record_frames,
+            "record_skipped": c.record_skipped,
         });
         if reset {
             let startup_ms = c.startup_ms;

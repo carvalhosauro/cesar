@@ -7,6 +7,7 @@ use crate::agent::tools::{Call, NavTarget};
 
 mod frames;
 mod page;
+pub(super) mod record;
 pub(super) use page::*;
 thread_local! {
     /// The open agent window, if any.
@@ -248,12 +249,17 @@ fn read_dispatch(inner: &Shared, call: Call, done: Done) {
                 done.send(r.map_or_else(Reply::Err, |v| text_reply(v.as_str().unwrap_or_default())));
             });
         }),
-        Call::Screenshot { tab } => with_page(inner, tab, done, |_, view, done| {
-            // The virtual cursor stays out of the agent's picture.
+        Call::Screenshot { tab } => with_page(inner, tab, done, |inner, view, done| {
+            // The virtual cursor stays out of the agent's picture, except while recording
+            // (hiding it would make it blink in the video).
+            if record::is_recording(inner) {
+                return screenshot(view, done);
+            }
             let v = view.clone();
             page_call(&view, "__cesar.cursorVisible(false)", move |_| screenshot(v, done));
         }),
-        Call::RecordStart { .. } | Call::RecordStop => done.send(Reply::Err("gravação ainda não implementada".into())),
+        Call::RecordStart { tab, badge } => record::start(inner, tab, badge, done),
+        Call::RecordStop => record::stop(inner, done),
         Call::RunJs { tab, code } => with_page(inner, tab, done, move |_, view, done| {
             view.evaluate_javascript(&code, None, None, None::<&gtk::gio::Cancellable>, move |r| {
                 done.send(match r {

@@ -252,7 +252,12 @@ pub(in crate::ui::window) fn point_then(
     let Some(r) = r#ref else { return then(inner, view, done) };
     let weak = Rc::downgrade(inner);
     let v = view.clone();
-    page_call(&view, &format!("__cesar.point({r})"), move |res| {
+    // While recording, the cursor keeps the recording's look even on a freshly loaded page.
+    let expr = match record::cursor_style_js(inner) {
+        Some(style) => format!("({style}, __cesar.point({r}))"),
+        None => format!("__cesar.point({r})"),
+    };
+    page_call(&view, &expr, move |res| {
         let wait = match res {
             Ok(value) => value.get("waitMs").and_then(serde_json::Value::as_u64).unwrap_or(0),
             Err(e) => return done.send(Reply::Err(e)),
@@ -320,6 +325,36 @@ pub(in crate::ui::window) fn agent_url_allowed(url: &str) -> Result<(), String> 
         return Err("O agente não abre arquivos locais (file:)".into());
     }
     Ok(())
+}
+
+/// Agent window, a call in flight: a form submitted by page script (not through the
+/// approved path) is blocked — the agent can't bypass the question. True when blocked.
+pub(in crate::ui::window) fn block_script_submit(
+    inner: &Shared,
+    decision: &webkit6::PolicyDecision,
+    action: &webkit6::NavigationAction,
+) -> bool {
+    let blocked = inner.kind == WindowKind::Agent
+        && inner.agent_in_flight.get() > 0
+        && matches!(
+            action.navigation_type(),
+            webkit6::NavigationType::FormSubmitted | webkit6::NavigationType::FormResubmitted
+        )
+        && !inner
+            .agent_form_ok_until
+            .get()
+            .is_some_and(|t| std::time::Instant::now() < t);
+    if blocked {
+        let host = action
+            .request()
+            .and_then(|r| r.uri())
+            .and_then(|u| url::Url::parse(&u).ok())
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default();
+        inner.agent_blocked_submit.replace(Some(host));
+        decision.ignore();
+    }
+    blocked
 }
 
 pub(in crate::ui::window) const AGENT_NOTIFICATION_ID: &str = "agent-question";

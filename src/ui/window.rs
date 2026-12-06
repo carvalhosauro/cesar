@@ -97,6 +97,8 @@ struct Inner {
     agent_form_ok_until: Cell<Option<std::time::Instant>>,
     /// A form submission by page script that the guard blocked (reported by `settle`).
     agent_blocked_submit: RefCell<Option<String>>,
+    /// Agent window only: the `record_start` recording of a tab's page.
+    recording: RefCell<agent_ops::record::Recording>,
     /// The page frame (agent window: purple border on agent tabs).
     frame: SquircleBin,
     /// Invisible, full-size layer for pages the agent uses off-screen.
@@ -378,6 +380,7 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
             agent_in_flight: Cell::new(0),
             agent_form_ok_until: Cell::new(None),
             agent_blocked_submit: RefCell::new(None),
+            recording: RefCell::default(),
             frame: frame.clone(),
             backstage: backstage.clone(),
             net_log: RefCell::new(std::collections::HashMap::new()),
@@ -484,6 +487,7 @@ fn build(app: &adw::Application, kind: WindowKind, seed: Option<Seed>) -> adw::A
 /// Frees what a closed window holds: its pages (an incognito window's logins and media
 /// end here), store, profile popover and colour CSS.
 fn teardown(inner: &Shared) {
+    agent_ops::record::finish_if_recording(inner, "A janela do agente foi fechada");
     if let Some(bar) = &inner.agent_bar {
         bar.stop(); // ends any call still waiting on this window
     }
@@ -1355,6 +1359,7 @@ fn drop_view(inner: &Shared, id: TabId) {
     if let Some(view) = inner.engine.borrow_mut().drop_view(id) {
         unparent_view(inner, &view);
     }
+    agent_ops::record::view_dropped(inner, id);
 }
 
 /// Takes a page out of the stack or the backstage, wherever it is.
@@ -1706,28 +1711,9 @@ fn connect_view(inner: &Shared, id: TabId, view: &webkit6::WebView) {
         let Some(action) = nav.navigation_action() else {
             return false;
         };
-        // Agent window, a call in flight: a form submitted by page script (not through
-        // the approved path) is blocked — the agent can't bypass the question.
         if let Some(inner) = weak.upgrade()
-            && inner.kind == WindowKind::Agent
-            && inner.agent_in_flight.get() > 0
-            && matches!(
-                action.navigation_type(),
-                webkit6::NavigationType::FormSubmitted | webkit6::NavigationType::FormResubmitted
-            )
-            && !inner
-                .agent_form_ok_until
-                .get()
-                .is_some_and(|t| std::time::Instant::now() < t)
+            && block_script_submit(&inner, decision, &action)
         {
-            let host = action
-                .request()
-                .and_then(|r| r.uri())
-                .and_then(|u| url::Url::parse(&u).ok())
-                .and_then(|u| u.host_str().map(str::to_string))
-                .unwrap_or_default();
-            inner.agent_blocked_submit.replace(Some(host));
-            decision.ignore();
             return true;
         }
         let ctrl = action.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
