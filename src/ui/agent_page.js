@@ -54,6 +54,10 @@
         .tag{position:absolute;left:18px;top:18px;background:#A970FF;color:#fff;font:600 11px/1 system-ui,sans-serif;padding:4px 7px;border-radius:9px;white-space:nowrap}
         .ring{position:fixed;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid #A970FF;opacity:0}
         .ring.on{animation:p 480ms ease-out}
+        .c.neutral path{fill:#000}
+        .c.neutral .tag{display:none}
+        .ring.neutral{border-color:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.6)}
+        .pill{position:fixed;right:16px;bottom:16px;background:#A970FF;color:#fff;font:600 12px/1 system-ui,sans-serif;padding:7px 11px;border-radius:12px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.35)}
         @keyframes p{from{transform:var(--at) scale(.4);opacity:.95}to{transform:var(--at) scale(1.9);opacity:0}}
       </style>
       <div class="ring"></div>
@@ -80,6 +84,24 @@
     const cursorVisible = (on) => {
       const host = document.getElementById(CURSOR_ID);
       if (host) host.style.visibility = on ? "visible" : "hidden";
+      return { ok: true };
+    };
+    // null = normal look; false = neutral arrow/ring, no tag, no pill; true = normal
+    // look plus the "Agente de IA" pill. Idempotent.
+    const cursorStyle = (badge) => {
+      const root = cursorHost().shadowRoot;
+      const neutral = badge === false;
+      root.querySelector(".c").classList.toggle("neutral", neutral);
+      root.querySelector(".ring").classList.toggle("neutral", neutral);
+      const pill = root.querySelector(".pill");
+      if (badge === true && !pill) {
+        const el = document.createElement("div");
+        el.className = "pill";
+        el.textContent = "Agente de IA";
+        root.appendChild(el);
+      } else if (badge !== true && pill) {
+        pill.remove();
+      }
       return { ok: true };
     };
     const pulse = () => {
@@ -313,6 +335,6 @@
 
     const text = () => cut(document.body ? document.body.innerText : "", MAX_TEXT);
 
-    return { snapshot, text, click, type: typeText, key, scroll, point, cursorVisible };
+    return { snapshot, text, click, type: typeText, key, scroll, point, cursorVisible, cursorStyle };
   })();
 }
