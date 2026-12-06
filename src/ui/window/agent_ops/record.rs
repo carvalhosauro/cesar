@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::record::encoder::{Encoder, Frame};
+use crate::record::encoder::Encoder;
 use crate::record::{FPS, MAX_SECONDS, Recorder, fit, output_path};
 
 /// Capture period: ~15 frames per second.
@@ -18,6 +18,8 @@ const TICK: Duration = Duration::from_millis(66);
 /// `finish_if_recording` cause that answers the agent itself (no notification).
 pub(in crate::ui::window) const BY_RECORD_STOP: &str = "record_stop";
 const RECORDING_NOTIFICATION_ID: &str = "agent-recording";
+/// Answer when the recording ended before its first frame (the encoder deleted the file).
+const NO_FRAMES: &str = "A gravação terminou sem nenhum quadro; espere um instante depois de record_start";
 
 /// The agent window's recording (one at a time).
 #[derive(Default)]
@@ -26,6 +28,8 @@ pub(in crate::ui::window) struct Recording {
     session: Option<Session>,
     /// Why the last recording failed, answered by the next `record_stop`.
     error: Option<String>,
+    /// The last recording ended without any frame: there is no file.
+    no_frames: bool,
     /// Bumped on every start: a timer or snapshot of an older recording stops itself.
     generation: u64,
 }
@@ -149,6 +153,7 @@ fn begin(inner: &Shared, tab: Option<u64>, badge: bool) -> Result<PathBuf, Strin
         let mut rec = inner.recording.borrow_mut();
         rec.recorder.start(path.clone(), id.0)?;
         rec.error = None;
+        rec.no_frames = false;
         rec.generation += 1;
         rec.session = Some(Session {
             encoder,
@@ -283,7 +288,7 @@ fn snapshot(inner: &Shared, view: &webkit6::WebView, generation: u64) {
                     crate::perf::count(|c| c.record_skipped += 1);
                     return;
                 };
-                push_texture(&mut s.encoder, &texture, s.started.elapsed()).err()
+                push_texture(&mut s.encoder, texture, s.started.elapsed()).err()
             };
             match failed {
                 None => crate::perf::count(|c| c.record_frames += 1),
@@ -296,22 +301,24 @@ fn snapshot(inner: &Shared, view: &webkit6::WebView, generation: u64) {
     );
 }
 
-/// Downloads the texture as RGBA (device pixels; the encoder scales) and queues it.
-fn push_texture(encoder: &mut Encoder, texture: &gtk::gdk::Texture, at: Duration) -> Result<(), String> {
+/// Downloads the texture as RGBA (device pixels; the encoder scales) and queues it. The
+/// texture is released here; the downloaded bytes go to the encoder without a copy
+/// unless their rows are padded.
+fn push_texture(encoder: &mut Encoder, texture: gtk::gdk::Texture, at: Duration) -> Result<(), String> {
     let (width, height) = (
         u32::try_from(texture.width()).unwrap_or(0),
         u32::try_from(texture.height()).unwrap_or(0),
     );
-    let mut downloader = gtk::gdk::TextureDownloader::new(texture);
-    downloader.set_format(gtk::gdk::MemoryFormat::R8g8b8a8);
-    let (bytes, stride) = downloader.download_bytes();
-    let rgba = tight_rgba(&bytes, width, height, stride).ok_or("Quadro da página em formato inesperado")?;
-    encoder.push(&Frame {
-        width,
-        height,
-        rgba: &rgba,
-        at,
-    })
+    let (bytes, stride) = {
+        let mut downloader = gtk::gdk::TextureDownloader::new(&texture);
+        downloader.set_format(gtk::gdk::MemoryFormat::R8g8b8a8);
+        downloader.download_bytes()
+    };
+    drop(texture);
+    match tight_rgba(&bytes, width, height, stride).ok_or("Quadro da página em formato inesperado")? {
+        Cow::Borrowed(rows) if rows.len() == bytes.len() => encoder.push_owned(width, height, at, bytes.clone()),
+        rows => encoder.push_owned(width, height, at, rows.into_owned()),
+    }
 }
 
 /// Ends a running recording: closes the file (EOS), restores the page's normal cursor and,
@@ -333,6 +340,9 @@ pub(in crate::ui::window) fn finish_if_recording(inner: &Shared, reason: &str) {
             source.destroy();
         }
         let result = s.encoder.finish();
+        if result == Ok(0) {
+            inner.recording.borrow_mut().no_frames = true;
+        }
         if let Some(view) = s.view.upgrade()
             && owns(inner, s.tab, &view)
         {
@@ -358,8 +368,12 @@ pub(in crate::ui::window) fn view_dropped(inner: &Shared, id: TabId) {
 /// A desktop notification with the file's path: `record_stop` may stay blocked by Parar.
 fn notify(inner: &Shared, path: &std::path::Path, reason: &str) {
     let Some(app) = inner.window.application() else { return };
-    let error = inner.recording.borrow().error.clone();
+    let (error, no_frames) = {
+        let rec = inner.recording.borrow();
+        (rec.error.clone(), rec.no_frames)
+    };
     let n = match error {
+        _ if no_frames => gtk::gio::Notification::new("Gravação terminou sem nenhum quadro; nenhum arquivo foi salvo"),
         None => gtk::gio::Notification::new(&format!("Gravação salva em {}", path.display())),
         Some(e) => gtk::gio::Notification::new(&format!("Gravação com erro ({e}): {}", path.display())),
     };
@@ -374,8 +388,10 @@ pub(in crate::ui::window) fn stop(inner: &Shared, done: Done) {
     finish_if_recording(inner, BY_RECORD_STOP);
     let mut rec = inner.recording.borrow_mut();
     let error = rec.error.take();
+    let no_frames = std::mem::take(&mut rec.no_frames);
     let reply = match (rec.recorder.stop(), error) {
         (Err(e), _) => Reply::Err(e),
+        (Ok(_), _) if no_frames => Reply::Err(NO_FRAMES.into()),
         (Ok(path), Some(e)) => Reply::Err(format!("A gravação em {} falhou: {e}", path.display())),
         (Ok(path), None) => text_reply(path.display().to_string()),
     };

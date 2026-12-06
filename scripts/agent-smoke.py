@@ -144,11 +144,21 @@ def record_checks(app, videos):
     check("the time-limited file is about the limit long",
           RECORD_LIMIT_S * 15 * 0.5 < int(p.get("nb_read_frames", 0)) <= RECORD_LIMIT_S * 15 + 2, str(p))
 
-    # Stopped before the first frame reached the encoder.
+    # Stopped before the first frame reached the encoder: an error and no broken file.
+    folder = os.path.join(videos, "Cesar")
+    before = set(os.listdir(folder))
     call("record_start", {"tab": tab})
-    r, path = call("record_stop")
-    check("record_stop right after record_start gives a valid WebM",
-          not r["isError"] and webm_ok(path, videos), f"{path} {probe(path)}")
+    r, t = call("record_stop")
+    check("record_stop right after record_start is an error and leaves no file",
+          r["isError"] and "sem nenhum quadro" in t and set(os.listdir(folder)) == before, t)
+    # Same when the tab goes away at once (a frame may still sneak in: then the file is valid).
+    instant = open_tab(FORM + "?instante")
+    call("record_start", {"tab": instant})
+    call("tab_close", {"tab": instant})
+    r, t = call("record_stop")
+    new = set(os.listdir(folder)) - before
+    ok = (r["isError"] and "sem nenhum quadro" in t and not new) or (not r["isError"] and webm_ok(t, videos))
+    check("a recorded tab closed at once leaves no broken file", ok, f"{t} {new}")
 
     heavy = open_tab(HEAVY)
     call("perf_stats", {"reset": True})

@@ -3,7 +3,7 @@
 //! RGBA frames go into an `appsrc`; the video size is fixed at `start`, so frames of another
 //! size are scaled to it. GStreamer is initialised lazily on the first `start`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -27,6 +27,9 @@ pub struct Encoder {
     src: gst_app::AppSrc,
     fps: u32,
     current: (u32, u32),
+    path: PathBuf,
+    /// Frames handed to the source so far.
+    frames: u64,
 }
 
 fn init_gstreamer() -> Result<(), String> {
@@ -77,6 +80,7 @@ impl Encoder {
             "appsrc name=src is-live=true format=time do-timestamp=false \
              ! videoconvert ! videoscale ! capsfilter name=size \
              ! {encoder_element} deadline=1 cpu-used=8 end-usage=cbr target-bitrate=2500000 \
+               lag-in-frames=0 threads=2 \
              ! webmmux ! filesink name=sink"
         );
         let pipeline = gst::parse::launch(&desc)
@@ -116,32 +120,57 @@ impl Encoder {
             src,
             fps,
             current: (width, height),
+            path: path.to_path_buf(),
+            frames: 0,
         })
     }
 
-    /// Queues one frame. Never blocks; the source drops old frames when the encoder lags.
+    /// Queues a copy of one frame. Never blocks; the source drops old frames when the
+    /// encoder lags.
     pub fn push(&mut self, frame: &Frame<'_>) -> Result<(), String> {
-        let expected = u64::from(frame.width) * u64::from(frame.height) * 4;
-        if frame.rgba.len() as u64 != expected {
+        self.push_owned(frame.width, frame.height, frame.at, frame.rgba.to_vec())
+    }
+
+    /// Same as [`Encoder::push`], handing over pixels the caller owns (no copy).
+    pub fn push_owned<T>(&mut self, width: u32, height: u32, at: Duration, rgba: T) -> Result<(), String>
+    where
+        T: AsRef<[u8]> + Send + 'static,
+    {
+        let expected = u64::from(width) * u64::from(height) * 4;
+        if rgba.as_ref().len() as u64 != expected {
             return Err("Quadro com tamanho de pixels inconsistente".to_string());
         }
-        if (frame.width, frame.height) != self.current {
-            self.src.set_caps(Some(&raw_caps(frame.width, frame.height, self.fps)?));
-            self.current = (frame.width, frame.height);
+        if (width, height) != self.current {
+            self.src.set_caps(Some(&raw_caps(width, height, self.fps)?));
+            self.current = (width, height);
         }
-        let pts = gst::ClockTime::try_from(frame.at).map_err(|_| "Instante do quadro grande demais".to_string())?;
-        let mut buffer = gst::Buffer::from_slice(frame.rgba.to_vec());
+        let pts = gst::ClockTime::try_from(at).map_err(|_| "Instante do quadro grande demais".to_string())?;
+        let mut buffer = gst::Buffer::from_slice(rgba);
         if let Some(b) = buffer.get_mut() {
             b.set_pts(pts);
         }
         self.src
             .push_buffer(buffer)
-            .map(|_| ())
-            .map_err(|e| format!("Falha ao enviar quadro ao codificador: {e}"))
+            .map_err(|e| format!("Falha ao enviar quadro ao codificador: {e}"))?;
+        self.frames += 1;
+        Ok(())
     }
 
     /// Flushes the encoder (EOS), waits for the file to be finalised and stops the pipeline.
-    pub fn finish(self) -> Result<(), String> {
+    /// Returns the number of frames pushed. Without any, a WebM cannot be written: the
+    /// file is deleted and the count is 0.
+    pub fn finish(self) -> Result<u64, String> {
+        if self.frames == 0 {
+            // Best effort: nothing was encoded, the pipeline only holds the empty file.
+            let _ = self.pipeline.set_state(gst::State::Null);
+            return match std::fs::remove_file(&self.path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
+                    "Não foi possível apagar o arquivo vazio {}: {e}",
+                    self.path.display()
+                )),
+                _ => Ok(0),
+            };
+        }
         let end = self.src.end_of_stream();
         let result = match self.pipeline.bus() {
             None => Err("Pipeline sem barramento".to_string()),
@@ -158,7 +187,7 @@ impl Encoder {
         // Best effort: the file is already finalised (or lost).
         let _ = self.pipeline.set_state(gst::State::Null);
         end.map_err(|e| format!("Falha ao encerrar o vídeo: {e}"))?;
-        result
+        result.map(|()| self.frames)
     }
 }
 

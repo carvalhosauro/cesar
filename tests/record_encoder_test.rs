@@ -39,8 +39,31 @@ fn encodes_synthetic_frames_to_a_valid_webm() {
     let path = dir.path().join("out.webm");
     let mut enc = Encoder::start(&path, 320, 180, 15).expect("start");
     push_frames(&mut enc, 30, 320, 180, 0);
-    enc.finish().expect("finish");
+    assert_eq!(enc.finish(), Ok(30));
     assert_webm(&path);
+}
+
+#[test]
+fn owned_frames_are_encoded_without_a_copy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("out.webm");
+    let mut enc = Encoder::start(&path, 320, 180, 15).expect("start");
+    for i in 0..20u8 {
+        let at = Duration::from_millis(u64::from(i) * 66);
+        enc.push_owned(320, 180, at, solid(320, 180, i * 8)).expect("push");
+    }
+    assert!(enc.push_owned(320, 180, Duration::ZERO, vec![0u8; 10]).is_err());
+    assert_eq!(enc.finish(), Ok(20));
+    assert_webm(&path);
+}
+
+#[test]
+fn finishing_without_frames_reports_zero_and_leaves_no_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("out.webm");
+    let enc = Encoder::start(&path, 320, 180, 15).expect("start");
+    assert_eq!(enc.finish(), Ok(0));
+    assert!(!path.exists(), "an empty recording must not leave a broken file");
 }
 
 #[test]
