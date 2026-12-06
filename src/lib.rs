@@ -7,6 +7,7 @@ pub mod model;
 pub mod perf;
 pub mod profile;
 pub mod profiles;
+pub mod record;
 pub mod search;
 pub mod sleep;
 pub mod store;
