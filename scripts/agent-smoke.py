@@ -274,7 +274,9 @@ def main():
         except subprocess.TimeoutExpired:
             app.kill()
     if failures:
-        sys.exit(f"{len(failures)} falha(s)")
+        # The temp folder (data, logs, recorded WebM) stays as evidence of the failure.
+        sys.exit(f"{len(failures)} falha(s); arquivos em {tmp}")
+    shutil.rmtree(tmp, ignore_errors=True)  # ~100 MB per run, recordings included
     print("OK")
 
 

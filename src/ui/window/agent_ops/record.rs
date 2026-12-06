@@ -59,11 +59,47 @@ enum Tick {
 
 /// The recording's time limit in seconds.
 fn max_seconds() -> u64 {
-    // Tests shorten the limit; users always get the full five minutes.
-    std::env::var("CESAR_RECORD_MAX_SECONDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(MAX_SECONDS)
+    limit_from(std::env::var("CESAR_RECORD_MAX_SECONDS").ok().as_deref())
+}
+
+/// Tests may only shorten the limit: missing, unreadable or 0 is `MAX_SECONDS`, and
+/// nothing goes past it (users always get the full five minutes).
+fn limit_from(var: Option<&str>) -> u64 {
+    match var.and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(s) if s > 0 => s.min(MAX_SECONDS),
+        _ => MAX_SECONDS,
+    }
+}
+
+/// Why the recording stopped at `limit`, in minutes when it is a whole number of them.
+fn limit_reason(limit: Duration) -> String {
+    let secs = limit.as_secs();
+    match secs / 60 {
+        1 if secs == 60 => "A gravação chegou ao limite de 1 minuto".to_string(),
+        m if secs >= 60 && secs.is_multiple_of(60) => format!("A gravação chegou ao limite de {m} minutos"),
+        _ => format!("A gravação chegou ao limite de {secs} s"),
+    }
+}
+
+/// What `record_stop` answers. A stored error wins over the missing frames; without
+/// frames the file was deleted, so no path is given.
+fn stop_answer(path: &std::path::Path, error: Option<&str>, no_frames: bool) -> Result<String, String> {
+    match (error, no_frames) {
+        (Some(e), true) => Err(format!("A gravação falhou antes do primeiro quadro: {e}")),
+        (Some(e), false) => Err(format!("A gravação em {} falhou: {e}", path.display())),
+        (None, true) => Err(NO_FRAMES.to_string()),
+        (None, false) => Ok(path.display().to_string()),
+    }
+}
+
+/// Title of the notification for a recording that ended by itself (same precedence).
+fn notification_title(path: &std::path::Path, error: Option<&str>, no_frames: bool) -> String {
+    match (error, no_frames) {
+        (Some(e), true) => format!("Gravação com erro ({e}); nenhum arquivo foi salvo"),
+        (Some(e), false) => format!("Gravação com erro ({e}): {}", path.display()),
+        (None, true) => "Gravação terminou sem nenhum quadro; nenhum arquivo foi salvo".to_string(),
+        (None, false) => format!("Gravação salva em {}", path.display()),
+    }
 }
 
 /// The time limit wins over everything; a snapshot still in flight skips the tick.
@@ -227,8 +263,8 @@ fn tick(weak: &std::rc::Weak<Inner>, generation: u64) -> gtk::glib::ControlFlow 
                 crate::perf::count(|c| c.record_skipped += 1);
                 return gtk::glib::ControlFlow::Continue;
             }
-            Tick::Capture => s.view.upgrade().ok_or("A aba gravada foi fechada"),
-            Tick::Stop => Err("A gravação chegou ao limite de 5 minutos"),
+            Tick::Capture => s.view.upgrade().ok_or_else(|| "A aba gravada foi fechada".to_string()),
+            Tick::Stop => Err(limit_reason(s.limit)),
         };
         match &view {
             Ok(_) => s.pending = true,
@@ -243,7 +279,7 @@ fn tick(weak: &std::rc::Weak<Inner>, generation: u64) -> gtk::glib::ControlFlow 
             gtk::glib::ControlFlow::Continue
         }
         Err(reason) => {
-            finish_if_recording(&inner, reason);
+            finish_if_recording(&inner, &reason);
             gtk::glib::ControlFlow::Break
         }
     }
@@ -372,11 +408,7 @@ fn notify(inner: &Shared, path: &std::path::Path, reason: &str) {
         let rec = inner.recording.borrow();
         (rec.error.clone(), rec.no_frames)
     };
-    let n = match error {
-        _ if no_frames => gtk::gio::Notification::new("Gravação terminou sem nenhum quadro; nenhum arquivo foi salvo"),
-        None => gtk::gio::Notification::new(&format!("Gravação salva em {}", path.display())),
-        Some(e) => gtk::gio::Notification::new(&format!("Gravação com erro ({e}): {}", path.display())),
-    };
+    let n = gtk::gio::Notification::new(&notification_title(path, error.as_deref(), no_frames));
     n.set_body(Some(reason));
     n.set_default_action("app.show-agent");
     app.send_notification(Some(RECORDING_NOTIFICATION_ID), &n);
@@ -389,11 +421,12 @@ pub(in crate::ui::window) fn stop(inner: &Shared, done: Done) {
     let mut rec = inner.recording.borrow_mut();
     let error = rec.error.take();
     let no_frames = std::mem::take(&mut rec.no_frames);
-    let reply = match (rec.recorder.stop(), error) {
-        (Err(e), _) => Reply::Err(e),
-        (Ok(_), _) if no_frames => Reply::Err(NO_FRAMES.into()),
-        (Ok(path), Some(e)) => Reply::Err(format!("A gravação em {} falhou: {e}", path.display())),
-        (Ok(path), None) => text_reply(path.display().to_string()),
+    let reply = match rec.recorder.stop() {
+        Err(e) => Reply::Err(e),
+        Ok(path) => match stop_answer(&path, error.as_deref(), no_frames) {
+            Ok(text) => text_reply(text),
+            Err(e) => Reply::Err(e),
+        },
     };
     drop(rec);
     done.send(reply);
@@ -404,6 +437,59 @@ mod tests {
     use super::*;
 
     const LIMIT: Duration = Duration::from_secs(MAX_SECONDS);
+
+    #[test]
+    fn the_limit_override_can_only_shorten() {
+        assert_eq!(limit_from(None), 300);
+        assert_eq!(limit_from(Some("abc")), 300);
+        assert_eq!(limit_from(Some("0")), 300);
+        assert_eq!(limit_from(Some("3")), 3);
+        assert_eq!(limit_from(Some("3600")), 300);
+    }
+
+    #[test]
+    fn limit_reason_names_the_actual_limit() {
+        assert_eq!(limit_reason(LIMIT), "A gravação chegou ao limite de 5 minutos");
+        assert_eq!(
+            limit_reason(Duration::from_secs(60)),
+            "A gravação chegou ao limite de 1 minuto"
+        );
+        assert_eq!(
+            limit_reason(Duration::from_secs(8)),
+            "A gravação chegou ao limite de 8 s"
+        );
+        assert_eq!(
+            limit_reason(Duration::from_secs(90)),
+            "A gravação chegou ao limite de 90 s"
+        );
+    }
+
+    #[test]
+    fn a_stored_error_wins_over_missing_frames() {
+        let path = std::path::Path::new("/v/Cesar/cesar-x.webm");
+        let e = stop_answer(path, Some("snapshot falhou"), true).unwrap_err();
+        assert!(
+            e.contains("snapshot falhou") && !e.contains("sem nenhum quadro") && !e.contains("cesar-x"),
+            "{e}"
+        );
+        assert_eq!(stop_answer(path, None, true), Err(NO_FRAMES.to_string()));
+        let e = stop_answer(path, Some("disco cheio"), false).unwrap_err();
+        assert!(e.contains("disco cheio") && e.contains("/v/Cesar/cesar-x.webm"), "{e}");
+        assert_eq!(stop_answer(path, None, false), Ok("/v/Cesar/cesar-x.webm".to_string()));
+    }
+
+    #[test]
+    fn notification_title_follows_the_same_precedence() {
+        let path = std::path::Path::new("/v/Cesar/cesar-x.webm");
+        let t = notification_title(path, Some("snapshot falhou"), true);
+        assert!(t.contains("snapshot falhou") && !t.contains("cesar-x"), "{t}");
+        assert!(notification_title(path, None, true).contains("sem nenhum quadro"));
+        assert!(notification_title(path, Some("disco cheio"), false).contains("/v/Cesar/cesar-x.webm"));
+        assert_eq!(
+            notification_title(path, None, false),
+            "Gravação salva em /v/Cesar/cesar-x.webm"
+        );
+    }
 
     #[test]
     fn tick_captures_when_no_snapshot_is_pending() {
