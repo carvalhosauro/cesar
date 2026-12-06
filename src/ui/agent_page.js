@@ -53,6 +53,7 @@
         .c{position:fixed;left:0;top:0;transition:transform ${MOVE_MS}ms cubic-bezier(.2,.8,.2,1);will-change:transform;filter:drop-shadow(0 2px 4px rgba(0,0,0,.45))}
         .tag{position:absolute;left:18px;top:18px;background:#A970FF;color:#fff;font:600 11px/1 system-ui,sans-serif;padding:4px 7px;border-radius:9px;white-space:nowrap}
         .ring{position:fixed;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid #A970FF;opacity:0}
+        .c.rec{transition:none}
         .ring.on{animation:p 480ms ease-out}
         .c.neutral path{fill:#000}
         .c.neutral .tag{display:none}
@@ -76,10 +77,60 @@
       const x = Math.round(rect.x + Math.min(rect.width / 2, 40));
       const y = Math.round(rect.y + rect.height / 2);
       const host = cursorHost();
-      host.shadowRoot.querySelector(".c").style.transform = `translate(${x}px, ${y}px)`;
+      if (host.dataset.rec) {
+        // Recording: cursorTick() moves it (CSS transitions freeze in a minimized window).
+        const [fx, fy] = cursorAt(host, performance.now());
+        Object.assign(host.dataset, { fx, fy, movedAt: performance.now() });
+      } else {
+        host.shadowRoot.querySelector(".c").style.transform = `translate(${x}px, ${y}px)`;
+      }
       host.dataset.x = x;
       host.dataset.y = y;
       return { ok: true, waitMs: MOVE_MS };
+    };
+    // JS versions of the CSS easings (state lives on the host: this world is rebuilt
+    // on every call).
+    const bezier = (x1, y1, x2, y2) => (t) => {
+      const at = (a, b, u) => 3 * a * u * (1 - u) * (1 - u) + 3 * b * u * u * (1 - u) + u * u * u;
+      let lo = 0, hi = 1, u = t;
+      for (let i = 0; i < 20; i++) {
+        u = (lo + hi) / 2;
+        if (at(x1, x2, u) < t) lo = u;
+        else hi = u;
+      }
+      return at(y1, y2, u);
+    };
+    const MOVE_EASE = bezier(0.2, 0.8, 0.2, 1);
+    const PULSE_EASE = bezier(0, 0, 0.58, 1); // ease-out
+    const PULSE_MS = 480;
+    // Where the recording-mode cursor is at `now`, along its last move.
+    const cursorAt = (host, now) => {
+      const d = host.dataset;
+      const to = [Number(d.x), Number(d.y)];
+      if (d.movedAt === undefined) return to;
+      const t = Math.min(1, Math.max(0, (now - Number(d.movedAt)) / MOVE_MS));
+      const k = MOVE_EASE(t);
+      return [Number(d.fx) + (to[0] - Number(d.fx)) * k, Number(d.fy) + (to[1] - Number(d.fy)) * k];
+    };
+    // Recording only: places the cursor and the click ring for this instant. Called
+    // before every captured frame.
+    const cursorTick = () => {
+      const host = document.getElementById(CURSOR_ID);
+      if (!host || !host.dataset.rec) return { ok: true };
+      const now = performance.now();
+      const [x, y] = cursorAt(host, now);
+      const root = host.shadowRoot;
+      root.querySelector(".c").style.transform = `translate(${x}px, ${y}px)`;
+      const ring = root.querySelector(".ring");
+      const e = (now - Number(host.dataset.pulseAt || -1e9)) / PULSE_MS;
+      if (e >= 0 && e < 1) {
+        const k = PULSE_EASE(e);
+        ring.style.transform = `translate(${host.dataset.x}px, ${host.dataset.y}px) scale(${0.4 + 1.5 * k})`;
+        ring.style.opacity = String(0.95 * (1 - k));
+      } else {
+        ring.style.opacity = "0";
+      }
+      return { ok: true };
     };
     const cursorVisible = (on) => {
       const host = document.getElementById(CURSOR_ID);
@@ -89,7 +140,25 @@
     // null = normal look; false = neutral arrow/ring, no tag, no pill; true = normal
     // look plus the "Agente de IA" pill. Idempotent.
     const cursorStyle = (badge) => {
-      const root = cursorHost().shadowRoot;
+      const host = cursorHost();
+      const root = host.shadowRoot;
+      const c = root.querySelector(".c");
+      const ring = root.querySelector(".ring");
+      if (badge === null) {
+        if (host.dataset.rec) {
+          // Back to CSS motion: settle where the cursor was headed.
+          delete host.dataset.rec;
+          delete host.dataset.movedAt;
+          delete host.dataset.pulseAt;
+          c.classList.remove("rec");
+          c.style.transform = `translate(${host.dataset.x}px, ${host.dataset.y}px)`;
+          ring.style.transform = "";
+          ring.style.opacity = "";
+        }
+      } else if (!host.dataset.rec) {
+        host.dataset.rec = "1";
+        c.classList.add("rec");
+      }
       const neutral = badge === false;
       root.querySelector(".c").classList.toggle("neutral", neutral);
       root.querySelector(".ring").classList.toggle("neutral", neutral);
@@ -107,6 +176,10 @@
     const pulse = () => {
       const host = document.getElementById(CURSOR_ID);
       if (!host) return;
+      if (host.dataset.rec) {
+        host.dataset.pulseAt = performance.now(); // drawn by cursorTick()
+        return;
+      }
       const ring = host.shadowRoot.querySelector(".ring");
       ring.style.setProperty("--at", `translate(${host.dataset.x}px, ${host.dataset.y}px)`);
       ring.classList.remove("on");
@@ -335,6 +408,6 @@
 
     const text = () => cut(document.body ? document.body.innerText : "", MAX_TEXT);
 
-    return { snapshot, text, click, type: typeText, key, scroll, point, cursorVisible, cursorStyle };
+    return { snapshot, text, click, type: typeText, key, scroll, point, cursorVisible, cursorStyle, cursorTick };
   })();
 }

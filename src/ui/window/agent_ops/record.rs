@@ -36,9 +36,11 @@ struct Session {
     tab: TabId,
     badge: bool,
     started: Instant,
-    /// A snapshot was asked and has not come back yet.
+    /// A capture (cursor step, then snapshot) was started and has not come back yet.
     pending: bool,
     generation: u64,
+    /// The capture timer: removed when the recording ends, so none outlives it.
+    timer: Option<gtk::glib::SourceId>,
 }
 
 /// What one capture tick does.
@@ -85,13 +87,25 @@ fn page_size(width: i32, height: i32) -> (u32, u32) {
     fit(u32::try_from(width).unwrap_or(0), u32::try_from(height).unwrap_or(0))
 }
 
-/// `__cesar.cursorStyle(<badge>)` while recording: the page's JS world is new after every
-/// load, so the style is re-applied before each cursor move.
-pub(in crate::ui::window) fn cursor_style_js(inner: &Shared) -> Option<String> {
+/// `__cesar.cursorStyle(<badge>)`; `None` restores the normal look.
+fn cursor_style_expr(badge: Option<bool>) -> String {
+    format!(
+        "__cesar.cursorStyle({})",
+        badge.map_or("null".to_string(), |b| b.to_string())
+    )
+}
+
+/// The recording's cursor style, only for the recorded page (other tabs keep theirs).
+fn style_for_view(badge: bool, is_recorded_view: bool) -> Option<String> {
+    is_recorded_view.then(|| cursor_style_expr(Some(badge)))
+}
+
+/// `__cesar.cursorStyle(<badge>)` while `view` is being recorded: the page's JS world is
+/// new after every load, so the style is re-applied before each cursor move.
+pub(in crate::ui::window) fn cursor_style_js(inner: &Shared, view: &webkit6::WebView) -> Option<String> {
     let rec = inner.recording.borrow();
-    rec.session
-        .as_ref()
-        .map(|s| format!("__cesar.cursorStyle({})", s.badge))
+    let s = rec.session.as_ref()?;
+    style_for_view(s.badge, s.view.upgrade().as_ref() == Some(view))
 }
 
 pub(in crate::ui::window) fn is_recording(inner: &Shared) -> bool {
@@ -133,10 +147,11 @@ fn begin(inner: &Shared, tab: Option<u64>, badge: bool) -> Result<PathBuf, Strin
             started: Instant::now(),
             pending: false,
             generation: rec.generation,
+            timer: None,
         });
         rec.generation
     };
-    page_call(&view, &format!("__cesar.cursorStyle({badge})"), |_| {});
+    page_call(&view, &cursor_style_expr(Some(badge)), |_| {});
     if let Some(bar) = &inner.agent_bar {
         let weak = Rc::downgrade(inner);
         bar.connect_stop(move || {
@@ -147,7 +162,10 @@ fn begin(inner: &Shared, tab: Option<u64>, badge: bool) -> Result<PathBuf, Strin
     }
     finish_on_quit(inner);
     let weak = Rc::downgrade(inner);
-    gtk::glib::timeout_add_local(TICK, move || tick(&weak, generation));
+    let timer = gtk::glib::timeout_add_local(TICK, move || tick(&weak, generation));
+    if let Some(s) = inner.recording.borrow_mut().session.as_mut() {
+        s.timer = Some(timer);
+    }
     Ok(path)
 }
 
@@ -187,33 +205,55 @@ fn tick(weak: &std::rc::Weak<Inner>, generation: u64) -> gtk::glib::ControlFlow 
         let Some(s) = rec.session.as_mut().filter(|s| s.generation == generation) else {
             return gtk::glib::ControlFlow::Break;
         };
-        match tick_action(s.started.elapsed(), s.pending) {
-            Tick::Capture => {
-                s.pending = true;
-                Some(s.view.upgrade())
-            }
+        let view = match tick_action(s.started.elapsed(), s.pending) {
             Tick::Skip => {
                 crate::perf::count(|c| c.record_skipped += 1);
                 return gtk::glib::ControlFlow::Continue;
             }
-            Tick::Stop => None,
+            Tick::Capture => s.view.upgrade().ok_or("A aba gravada foi fechada"),
+            Tick::Stop => Err("A gravação chegou ao limite de 5 minutos"),
+        };
+        match &view {
+            Ok(_) => s.pending = true,
+            // This callback ends by returning Break: finish must not remove its source.
+            Err(_) => drop(s.timer.take()),
         }
+        view
     };
     match next {
-        Some(Some(view)) => capture(&inner, &view, generation),
-        Some(None) => finish_if_recording(&inner, "A aba gravada foi fechada"),
-        None => finish_if_recording(&inner, "A gravação chegou ao limite de 5 minutos"),
+        Ok(view) => {
+            capture(&inner, &view, generation);
+            gtk::glib::ControlFlow::Continue
+        }
+        Err(reason) => {
+            finish_if_recording(&inner, reason);
+            gtk::glib::ControlFlow::Break
+        }
     }
-    if is_recording(&inner) {
-        gtk::glib::ControlFlow::Continue
-    } else {
-        gtk::glib::ControlFlow::Break
-    }
+}
+
+/// The current recording is still the one with `generation`.
+fn is_current(inner: &Shared, generation: u64) -> bool {
+    let rec = inner.recording.borrow();
+    rec.session.as_ref().is_some_and(|s| s.generation == generation)
+}
+
+/// Steps the cursor animation in JS (CSS transitions do not run while the agent window
+/// is minimized), then snapshots the page. Only while recording; one call per tick.
+fn capture(inner: &Shared, view: &webkit6::WebView, generation: u64) {
+    let (weak, v) = (Rc::downgrade(inner), view.clone());
+    page_call(view, "__cesar.cursorTick()", move |_| {
+        if let Some(inner) = weak.upgrade()
+            && is_current(&inner, generation)
+        {
+            snapshot(&inner, &v, generation);
+        }
+    });
 }
 
 /// Snapshots the page and pushes it to the encoder when it comes back. A failed snapshot
 /// (a page in the middle of loading) only loses that frame; a failed push ends the recording.
-fn capture(inner: &Shared, view: &webkit6::WebView, generation: u64) {
+fn snapshot(inner: &Shared, view: &webkit6::WebView, generation: u64) {
     let weak = Rc::downgrade(inner);
     view.snapshot(
         webkit6::SnapshotRegion::Visible,
@@ -272,11 +312,19 @@ pub(in crate::ui::window) fn finish_if_recording(inner: &Shared, reason: &str) {
         (path, rec.session.take())
     };
     if let Some(s) = session {
+        // Taken out by `tick` when it is the caller (it returns Break itself).
+        // Looked up rather than `SourceId::remove`, which panics on a source already gone.
+        if let Some(source) = s
+            .timer
+            .and_then(|id| gtk::glib::MainContext::default().find_source_by_id(&id))
+        {
+            source.destroy();
+        }
         let result = s.encoder.finish();
         if let Some(view) = s.view.upgrade()
             && owns(inner, s.tab, &view)
         {
-            page_call(&view, "__cesar.cursorStyle(null)", |_| {});
+            page_call(&view, &cursor_style_expr(None), |_| {});
         }
         if let Err(e) = result {
             inner.recording.borrow_mut().error.get_or_insert(e);
@@ -365,6 +413,20 @@ mod tests {
     fn tight_rgba_rejects_short_buffers() {
         assert!(tight_rgba(&[0u8; 10], 2, 2, 8).is_none());
         assert!(tight_rgba(&[0u8; 32], 2, 2, 4).is_none());
+    }
+
+    #[test]
+    fn cursor_style_expr_spells_badge_and_reset() {
+        assert_eq!(cursor_style_expr(Some(false)), "__cesar.cursorStyle(false)");
+        assert_eq!(cursor_style_expr(Some(true)), "__cesar.cursorStyle(true)");
+        assert_eq!(cursor_style_expr(None), "__cesar.cursorStyle(null)");
+    }
+
+    #[test]
+    fn recording_style_applies_only_to_the_recorded_view() {
+        assert_eq!(style_for_view(true, true).as_deref(), Some("__cesar.cursorStyle(true)"));
+        assert_eq!(style_for_view(true, false), None);
+        assert_eq!(style_for_view(false, false), None);
     }
 
     #[test]

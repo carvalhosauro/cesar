@@ -253,7 +253,7 @@ pub(in crate::ui::window) fn point_then(
     let weak = Rc::downgrade(inner);
     let v = view.clone();
     // While recording, the cursor keeps the recording's look even on a freshly loaded page.
-    let expr = match record::cursor_style_js(inner) {
+    let expr = match record::cursor_style_js(inner, &view) {
         Some(style) => format!("({style}, __cesar.point({r}))"),
         None => format!("__cesar.point({r})"),
     };
