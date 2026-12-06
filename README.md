@@ -38,6 +38,7 @@ própria, sem os seus logins e sem atrapalhar o que você estiver fazendo.
   segundo plano.
 - Moldura roxa e faixa "Claude está navegando nesta aba" com **Parar**.
 - Cursor virtual mostra onde o agente vai clicar.
+- Grava demos em WebM (`record_start` / `record_stop`), com o cursor no vídeo.
 - Pede sua permissão antes de enviar formulários, pagar ou baixar arquivos.
 
 ```sh

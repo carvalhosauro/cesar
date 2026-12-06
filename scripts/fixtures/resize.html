@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Fixture tamanho variável</title>
+<style>body{margin:0;font:16px system-ui}iframe{display:block;height:80vh;border:4px solid #A970FF;transition:none}</style></head>
+<body><p>Um iframe que muda de largura a cada 300 ms.</p>
+<iframe id="f" srcdoc="<body style='margin:0;background:repeating-linear-gradient(45deg,#eee 0 20px,#ccc 20px 40px)'><h1>dentro</h1></body>"></iframe>
+<script>
+const widths = ["30%", "100%", "60%", "90%", "45%"];
+let i = 0;
+setInterval(() => { document.getElementById("f").style.width = widths[i++ % widths.length]; }, 300);
+</script></body></html>

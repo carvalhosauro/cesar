@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Fixture página pesada</title></head>
+<body><h1>Página pesada</h1>
+<p>Laço de JS de 200 ms a cada 250 ms: a página quase não pinta e o snapshot demora.</p>
+<p id="n">0</p>
+<script>
+addEventListener("load", () => {
+  let n = 0;
+  setInterval(() => {
+    const t = performance.now();
+    while (performance.now() - t < 200) {}
+    document.getElementById("n").textContent = ++n;
+  }, 250);
+});
+</script></body></html>

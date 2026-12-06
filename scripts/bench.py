@@ -5,7 +5,7 @@ usage:
   bench.py [SCENARIO ...] [--repeat N] [--label L] [--check] [--quick] [--no-build]
   bench.py compare A.json B.json
 
-Scenarios: startup idle0 idle1 mem1 render frame animate video twenty (default: all but twenty).
+Scenarios: startup idle0 idle1 mem1 render frame animate video record twenty (default: all but twenty).
 --quick runs only local fixtures (startup idle1 mem1 render frame), about 2 minutes.
 CESAR_BENCH_TARGET=<dir> measures another build (A/B).
 Every run is saved in docs/perf/history/<date>-<commit>-<label>.json (schema 1).
@@ -163,6 +163,40 @@ def scenario_video(quick):
         b.stop(p)
 
 
+def scenario_record(quick):
+    """20 s recording of a light page (agent window minimized) with a click every 2 s,
+    then the idle after record_stop. The video goes to the benchmark's folder and is deleted."""
+    p, _ = b.start(b.videos_env())
+    stop = threading.Event()
+    try:
+        b.call("tab_open", {"url": b.fixture("form.html")})
+        time.sleep(3)
+        ref = b.ref_of(b.call("read_page", {"interactive_only": True}), "Contar")
+        def clicks():
+            while not stop.wait(2):
+                b.call("click", {"ref": ref})
+        b.perf_stats(reset=True)
+        b.call("record_start")
+        clicker = threading.Thread(target=clicks, daemon=True)
+        clicker.start()
+        s = b.sample(p.pid, 20)
+        m = b.memory(p.pid)
+        stop.set()
+        clicker.join()
+        c = b.perf_stats()
+        os.remove(b.call("record_stop"))
+        # Same wait and window as idle1, so the two compare.
+        time.sleep(8)
+        idle = b.sample(p.pid, 20 if quick else 60)
+        return {"cpu_pct": s["cpu_pct"], "ui_cpu_pct": s["ui_cpu_pct"], "pss_mb": m["pss_mb"], "ui_mb": m["ui_mb"],
+                "frames": c["record_frames"], "frames_skipped": c["record_skipped"],
+                "idle_after_cpu_pct": idle["cpu_pct"], "idle_after_ui_cpu_pct": idle["ui_cpu_pct"],
+                "idle_after_wakeups_s": idle["wakeups_s"], "idle_after_ui_mb": b.memory(p.pid)["ui_mb"]}
+    finally:
+        stop.set()
+        b.stop(p)
+
+
 def scenario_twenty(quick):
     """The 20 real sites of load-test.py: peak, 90 s, 5 min, database writes while loading."""
     p, _ = b.start()
@@ -203,7 +237,7 @@ def scenario_twenty(quick):
 
 
 SCENARIOS = {name[len("scenario_"):]: fn for name, fn in globals().items() if name.startswith("scenario_")}
-DEFAULT = ["startup", "idle0", "idle1", "mem1", "render", "frame", "animate", "video"]
+DEFAULT = ["startup", "idle0", "idle1", "mem1", "render", "frame", "animate", "video", "record"]
 QUICK = ["startup", "idle1", "mem1", "render", "frame"]
 
 

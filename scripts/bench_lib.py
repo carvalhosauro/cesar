@@ -70,6 +70,24 @@ def perf_stats(reset=False):
     return json.loads(call("perf_stats", {"reset": reset}))
 
 
+def ref_of(outline, label):
+    """The `[ref]` of the element labelled `label` in a read_page outline."""
+    for line in outline.splitlines():
+        if f'"{label}"' in line and "[" in line:
+            return int(line.split("[", 1)[1].split("]", 1)[0])
+    raise RuntimeError(f"no element {label!r} in the page")
+
+
+def videos_env():
+    """Environment that sends recordings to the benchmark's folder, not ~/Videos (GLib
+    reads the Videos folder from user-dirs.dirs only)."""
+    config = f"{WORK}/config"
+    os.makedirs(config, exist_ok=True)
+    with open(f"{config}/user-dirs.dirs", "w") as f:
+        f.write(f'XDG_VIDEOS_DIR="{WORK}/videos"\n')
+    return {"XDG_CONFIG_HOME": config}
+
+
 def running():
     """A benchmark instance already answers on its socket (leftover of a killed run)."""
     import socket

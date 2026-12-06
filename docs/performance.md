@@ -37,11 +37,14 @@ O Cesar precisa ser leve, e isso se prova com números. Este documento reúne os
 | `frame` | quadro da página da janela do agente renderizado fora da tela, 120 vezes | tempo por quadro (p50, p95) |
 | `animate` | dobrar a lateral com 20 abas, passo a passo fora da tela, 5 vezes | pior quadro, quadros acima de 16,7 ms |
 | `video` | vídeo 480p VP9 local, janela visível | CPU da árvore e da interface, quadros perdidos |
+| `record` | grava 20 s da `form.html` com um clique a cada 2 s (janela do agente minimizada), depois `record_stop` e 20 s parado | CPU da árvore e da interface, PSS, quadros gravados e pulados; `idle_after_*` = CPU e wakeups depois do `record_stop` |
 | `twenty` | 20 sites reais | pico, 90 s, 5 min, processos de página, gravações no banco |
 
 **Variáveis de ambiente:**
 - `CESAR_PERF=1` liga os contadores desde a abertura.
 - `CESAR_AGENT_VISIBLE=1` abre a janela do agente visível, sem minimizar (usada pelo cenário `video`).
+- `CESAR_RECORD_MAX_SECONDS=<n>` encurta o limite de 5 min da gravação (só para o smoke).
+- O cenário `record` grava em `~/.cache/cesar-bench/run/videos` (via `XDG_CONFIG_HOME` com um `user-dirs.dirs` próprio: o GLib ignora a variável `XDG_VIDEOS_DIR` sozinha) e apaga o arquivo.
 
 **Vídeo visível:** o KWin suspende janelas encobertas, e a página fica `hidden`. O cenário põe a janela do agente por cima (`keepAbove`) enquanto mede, e só consegue isso quando você não está usando outra janela; senão, o cenário é pulado com aviso.
 
@@ -101,6 +104,26 @@ Medições feitas antes deste plano, fora do repositório. Detalhes em `~/repo/m
 - A animação da paleta não é coberta pelo `perf_animate`.
 - O cenário `render` usa histórico vazio: custos que crescem com o banco não aparecem nele.
 
+## Gravação pelo agente (2026-12-06)
+
+`docs/perf/history/2026-12-06-641cee6-record.json`, mediana de 3, build `profiling`, `bench.py --repeat 3 idle1 record` (os dois na mesma sessão). Página `form.html` 1020×784 (aprox.), janela do agente minimizada.
+
+| Métrica | Valor | Orçamento |
+|---|---|---|
+| `record.cpu_pct` (árvore, durante a gravação) | 42,1 % de um núcleo | ≤ 55 |
+| `record.ui_cpu_pct` (snapshot, conversão e VP9 na interface) | 32,9 % | ≤ 42 |
+| `record.pss_mb` / `record.ui_mb` | 669,7 / 379,5 MB (`mem1`: ~226 / ~90) | ≤ 750 / — |
+| `record.frames` / `record.frames_skipped` (20 s) | 302 / 0 (15,1 quadros/s) | — / ≤ 15 |
+| `record.idle_after_cpu_pct` (60 s, 8 s depois do `record_stop`) | **0,03 %** (`idle1`: 0,02 %) | ≤ 0,5 |
+| `record.idle_after_wakeups_s` | 0,2 (`idle1`: 0,8) | — |
+| `record.idle_after_ui_mb` | 192,0 MB | ≤ 230 |
+
+- **Idle depois:** volta ao `idle1`. Numa primeira versão do cenário (5 s de espera, janela de 20 s) deu 0,6 %: é um resto passageiro do processo da página nos ~25 s seguintes ao `record_stop` (10 s com 1,0–1,5 %), não um timer que ficou.
+- **Memória durante a gravação:** a interface cresce ~250 MB nos primeiros ~2 s e fica estável (os buffers do GStreamer/libvpx e os quadros RGBA de 3,2 MB). Uma página lenta não faz crescer além disso (smoke: < 50 MB entre 3 s e 7 s de gravação de `heavy.html`).
+- **Memória depois:** o `record_stop` não devolve tudo ao sistema. A interface fica em ~192 MB (antes ~90). Com quatro gravações seguidas: 132 → 174 → 395 → 624 → 845 MB de PSS da interface, quase tudo anônimo. Com `MALLOC_ARENA_MAX=1` a mesma sequência fica em ~380 MB e para de crescer: é o malloc da glibc guardando as arenas das threads novas de cada pipeline, não um vazamento de objetos. Fica como pendência (ver o relatório da Task 6).
+- **Página lenta** (`heavy.html`, laço de 200 ms a cada 250 ms): 98–101 quadros e 23–24 pulados em 8 s; o vídeo mantém a velocidade real.
+- Tempo de quadro acima de 25 ms (`frames_over_25ms` do `perf_stats`) não serve aqui: ele mede só os quadros renderizados fora da tela pelo `perf_stats {frames}`/`perf_animate`, não a captura.
+
 ## Onde vai o tempo
 
 **Vídeo visível, antes da correção** (`perf -g`): o processo da interface gastava 45 % renderizando.
@@ -120,6 +143,7 @@ Toda fonte que acorda o app sem ação do usuário tem dono e motivo. Parado, o 
 | Salvamento da sessão e das visitas | `window/persist.rs` (`SAVE_DELAY_MS`) | uma vez, 4 s depois da primeira mudança | agrupa gravações | só quando algo muda |
 | Pulso do ponto do agente (`agent-pulse`, CSS infinito) | `style.css` | por quadro, só enquanto o agente trabalha numa aba | mostra que o agente está ativo | o GTK não anima widgets de janela não mapeada |
 | Timeouts do agente (confirmação, espera de carga, cursor) | `window/agent_ops*` | uma vez por chamada | — | — |
+| Captura da gravação | `window/agent_ops/record.rs` (`TICK`) | a cada 66 ms, só entre `record_start` e o fim da gravação (removido ao encerrar) | quadros do vídeo (~15/s) | continua (a gravação funciona com a janela minimizada) |
 
 ## Decisões
 

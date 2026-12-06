@@ -35,7 +35,8 @@ Agente ──stdio (MCP)──▶ cesar-mcp ──socket Unix + token──▶ C
 - Na lateral, a aba em que o agente está trabalhando tem borda roxa e um ponto que
   pulsa. A marca some 6 s depois da última chamada.
 - Antes de clicar ou digitar, um **cursor virtual** roxo ("Claude") desliza até o
-  alvo e pulsa na ação. Ele fica fora dos screenshots do agente.
+  alvo e pulsa na ação. Ele fica fora dos screenshots do agente, menos durante
+  uma gravação (ver [Gravação](#gravação)).
 
 ## Permissões
 
@@ -58,6 +59,8 @@ notificação do sistema ("Ver no Cesar"). Sem resposta em 120 s, conta como neg
 | `read_page {interactive_only?, tab?}` | esboço da página, uma linha por elemento com `[ref]` |
 | `get_text {tab?}` | texto da página (até 20 000 caracteres) |
 | `screenshot {tab?}` | PNG da parte visível |
+| `record_start {badge?, tab?}` | começa a gravar a aba em WebM (selo desligado por padrão) |
+| `record_stop` | encerra a gravação e devolve o caminho do `.webm` |
 | `click {ref, tab?}` | clica |
 | `type {ref, text, submit?, tab?}` | preenche o campo (e envia, com permissão) |
 | `press_key {key, tab?}` | Enter, Escape, Tab, setas… |
@@ -81,9 +84,42 @@ Limites conhecidos:
 - Se a ponte não recebe resposta em 200 s, ela avisa que a ação pode ter sido
   executada; não diz que o Cesar está fechado.
 
+## Gravação
+
+`record_start` grava a página da aba em vídeo para demos; `record_stop` encerra e
+devolve o caminho do arquivo.
+
+- **Destino:** a pasta Vídeos do usuário (a de `user-dirs.dirs`; sem ela, `~/Videos`)
+  em `Cesar/cesar-AAAA-MM-DD-HHMMSS.webm`. VP9, ~15 quadros por segundo, no tamanho
+  da página em pixels CSS (até 1920×1080).
+- **Limite:** 5 minutos. Ao chegar, a gravação para sozinha e o arquivo fica válido.
+- **Uma por vez:** `record_start` com uma gravação em andamento é erro, e `record_stop`
+  sem gravação também.
+- **Estados:** ocioso, gravando e encerrada. A gravação encerra sozinha pelo limite,
+  pelo Parar, ao fechar a aba gravada ou ao fechar o Cesar. Encerrada, o arquivo já
+  está pronto e o caminho fica guardado até o próximo `record_stop`. Um `record_start`
+  nesse estado descarta o caminho guardado e começa outra.
+- **Parar:** encerra a gravação, mas não libera o agente. O `record_stop` continua
+  bloqueado até você clicar em **Permitir de novo**. Por isso, quando a gravação
+  termina sozinha, o Cesar mostra uma notificação do sistema com o caminho
+  ("Gravação salva em …").
+- **Cursor:** o cursor virtual entra no vídeo, com o deslizar e o pulso dos cliques,
+  mesmo com a janela do agente minimizada. Durante a gravação o `screenshot` também o
+  mostra.
+- **Selo:** desligado por padrão. A seta fica neutra (preta, contorno branco), sem a
+  etiqueta "Claude" e sem nada que identifique o agente. Com `badge: true`, a seta
+  fica roxa com "Claude" e aparece a pílula "Agente de IA" no canto do vídeo.
+- **Custo:** só existe timer e pipeline enquanto grava (~42 % de um núcleo numa
+  página leve). Depois do `record_stop` a CPU volta ao idle, mas parte da memória
+  usada fica com o processo até ele fechar. Os números estão em
+  `docs/performance.md` (cenário `record`).
+
 ## Testes
 
-- `scripts/agent-smoke.py`: ponta a ponta, com o Cesar fechado antes (instância única).
+- `scripts/agent-smoke.py`: ponta a ponta, numa instância separada (pode rodar com o
+  Cesar aberto). Cobre a gravação (arquivo válido, cursor sem selo depois de navegar,
+  selo, aba fechada, limite encurtado por `CESAR_RECORD_MAX_SECONDS`, página lenta,
+  iframe que muda de largura). O botão Parar não é coberto: a ponte não o alcança.
 - `scripts/agent-call.py TOOL '{json}'`: chama uma ferramenta.
 - `scripts/load-test.py`: 20 abas, memória.
 

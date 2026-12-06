@@ -33,7 +33,7 @@ O toolchain vem do `rust-toolchain.toml`. Se o shell exporta `RUSTUP_TOOLCHAIN`,
 
 ## Regras
 
-- **Camadas:** GTK/WebKit só em `src/ui/`, `main.rs`, `webkit_factory.rs` e `adblock/blocker.rs`. `rusqlite` só em `store.rs`. Nada fora da UI importa `crate::ui`.
+- **Camadas:** GTK/WebKit só em `src/ui/`, `main.rs`, `webkit_factory.rs` e `adblock/blocker.rs`. GStreamer (`gst::`, `gstreamer::`, `gstreamer_app::`) só em `src/record/encoder.rs`. `rusqlite` só em `store.rs`. Nada fora da UI importa `crate::ui`.
 - **Tamanho:** arquivo `.rs` até 600 linhas. Os arquivos em `size-baseline.txt` só podem diminuir; quando diminuírem, baixe o número.
 - **Funções:** até 80 linhas e complexidade cognitiva 15 (`clippy.toml`). As funções antigas que passam disso têm `#[expect(clippy::too_many_lines, reason = ...)]` e devem ser quebradas quando forem mexidas.
 - **Exceções:** `#[expect(lint, reason = "...")]`, nunca `#[allow]`. `unwrap`/`expect`/`panic` fora de teste exigem esse `expect` com o motivo.

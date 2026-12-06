@@ -51,6 +51,24 @@
     },
     "frame.frame_p50_us": {
       "max": 2000
+    },
+    "record.cpu_pct": {
+      "max": 55
+    },
+    "record.ui_cpu_pct": {
+      "max": 42
+    },
+    "record.pss_mb": {
+      "max": 750
+    },
+    "record.frames_skipped": {
+      "max": 15
+    },
+    "record.idle_after_cpu_pct": {
+      "max": 0.5
+    },
+    "record.idle_after_ui_mb": {
+      "max": 230
     }
   }
 }
