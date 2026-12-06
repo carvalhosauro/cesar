@@ -15,7 +15,7 @@ use serde_json::Value;
 /// Sends one call to Cesar. "Not open" only when it cannot be reached at all; once the
 /// request is sent, a missing answer says the action may have run.
 fn forward(id: u64, tool: &str, args: Value) -> Value {
-    let paths = agent_paths(&runtime_dir());
+    let paths = agent_paths(&runtime_dir(), cesar::instance::name().as_deref());
     // A token or socket another user could have planted is never trusted.
     if check_private(&paths).is_err() {
         return closed_app_result();

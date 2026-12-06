@@ -16,6 +16,13 @@ pub enum NavTarget {
     Reload,
 }
 
+/// Animations `perf_animate` can step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimTarget {
+    /// Folding the sidebar (its width animates, the page area follows).
+    Fold,
+}
+
 /// A parsed tool call. `tab: None` = the agent window's active tab.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
@@ -71,6 +78,18 @@ pub enum Call {
         tab: Option<u64>,
         clear: bool,
     },
+    /// Steps an animation offscreen and times each frame.
+    PerfAnimate {
+        what: AnimTarget,
+    },
+    /// In-app performance counters (turns them on); does not open the agent window.
+    PerfStats {
+        reset: bool,
+        /// Renders the agent window's page frame offscreen this many times and times it.
+        frames: u32,
+        /// Returns a PNG of the offscreen frame.
+        picture: bool,
+    },
 }
 
 fn tab_prop() -> Value {
@@ -108,6 +127,15 @@ pub fn catalog() -> Vec<ToolDef> {
                 &[],
             ),
         },
+    ]
+    .into_iter()
+    .chain(page_tools())
+    .collect()
+}
+
+/// Tools that read or act on a page.
+fn page_tools() -> Vec<ToolDef> {
+    vec![
         ToolDef {
             name: "read_page",
             description: "Compact accessibility-style outline of the visible page: one line per element with a [ref] to use in click/type/scroll.",
@@ -161,6 +189,16 @@ pub fn catalog() -> Vec<ToolDef> {
             description: "Recent network requests of a tab with method, status and type (clear:true empties the buffer).",
             schema: schema(json!({"clear": {"type": "boolean"}}), &[]),
         },
+        ToolDef {
+            name: "perf_stats",
+            description: "Cesar's own performance counters (sidebar redraws, session saves, frame times, startup) and its PID; reset:true clears them. frames:N renders the agent window's page frame offscreen N times (max 600) and times it; picture:true returns that frame as PNG.",
+            schema: json!({"type": "object", "properties": {"reset": {"type": "boolean"}, "frames": {"type": "integer"}, "picture": {"type": "boolean"}}}),
+        },
+        ToolDef {
+            name: "perf_animate",
+            description: "Steps a Cesar UI animation offscreen in the agent window (what: \"fold\" = folding the sidebar) and times each frame: layout, snapshot and render. Frames over 16.7 ms would drop at 60 Hz.",
+            schema: json!({"type": "object", "properties": {"what": {"type": "string", "enum": ["fold"]}}, "required": ["what"]}),
+        },
     ]
 }
 
@@ -190,6 +228,20 @@ fn req_str(args: &Value, key: &str) -> Result<String, String> {
 
 fn flag(args: &Value, key: &str) -> bool {
     args.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Upper bound of `perf_stats` `frames`: each one is a synchronous render on the UI thread.
+const MAX_PERF_FRAMES: u64 = 600;
+
+fn parse_perf_stats(args: &Value) -> Call {
+    Call::PerfStats {
+        reset: flag(args, "reset"),
+        frames: args
+            .get("frames")
+            .and_then(Value::as_u64)
+            .map_or(0, |n| n.min(MAX_PERF_FRAMES) as u32),
+        picture: flag(args, "picture"),
+    }
 }
 
 pub fn parse_call(name: &str, args: &Value) -> Result<Call, String> {
@@ -265,6 +317,11 @@ pub fn parse_call(name: &str, args: &Value) -> Result<Call, String> {
             tab,
             clear: flag(args, "clear"),
         },
+        "perf_stats" => parse_perf_stats(args),
+        "perf_animate" => match args.get("what").and_then(Value::as_str) {
+            Some("fold") => Call::PerfAnimate { what: AnimTarget::Fold },
+            _ => return Err("`what` must be \"fold\"".into()),
+        },
         other => return Err(format!("unknown tool `{other}`")),
     })
 }
@@ -293,13 +350,48 @@ mod tests {
                 "scroll",
                 "run_js",
                 "console",
-                "network"
+                "network",
+                "perf_stats",
+                "perf_animate"
             ]
         );
         for t in catalog() {
             assert_eq!(t.schema["type"], "object", "{}", t.name);
             assert!(!t.description.is_empty());
         }
+    }
+
+    #[test]
+    fn parse_perf_animate() {
+        assert_eq!(
+            parse_call("perf_animate", &json!({"what": "fold"})),
+            Ok(Call::PerfAnimate { what: AnimTarget::Fold })
+        );
+        assert!(parse_call("perf_animate", &json!({"what": "spin"})).is_err());
+        assert!(parse_call("perf_animate", &json!({})).is_err());
+    }
+
+    #[test]
+    fn parse_perf_stats() {
+        let plain = Call::PerfStats {
+            reset: false,
+            frames: 0,
+            picture: false,
+        };
+        assert_eq!(parse_call("perf_stats", &json!({})), Ok(plain));
+        assert_eq!(
+            parse_call("perf_stats", &json!({"reset": true, "frames": 30, "picture": true})),
+            Ok(Call::PerfStats {
+                reset: true,
+                frames: 30,
+                picture: true
+            })
+        );
+        // At most 600 frames: a typo must not freeze the app for minutes.
+        assert!(matches!(
+            parse_call("perf_stats", &json!({"frames": 100_000})),
+            Ok(Call::PerfStats { frames: 600, .. })
+        ));
     }
 
     #[test]

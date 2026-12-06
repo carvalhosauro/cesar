@@ -57,6 +57,10 @@ type FolderWidgets = (gtk::Widget, Option<(gtk::Revealer, gtk::Image)>);
 /// Known favicons by tab.
 pub type Icons = std::collections::HashMap<TabId, gdk::Texture>;
 
+mod parts;
+mod rows;
+use parts::*;
+
 pub struct SidebarView {
     clip: WidthClip,
     fold_icon: PanelIcon,
@@ -90,87 +94,8 @@ pub struct SidebarView {
     arriving: std::cell::RefCell<std::collections::HashMap<TabId, std::time::Instant>>,
     /// While the fold animation runs, `render` must not reset the width.
     animating: std::cell::Cell<bool>,
-}
-
-fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
-    gtk::Button::builder()
-        .icon_name(icon)
-        .tooltip_text(tooltip)
-        .css_classes(["flat", "icon-button"])
-        .valign(gtk::Align::Center)
-        .build()
-}
-
-/// Wraps an icon button in a round hover background (radius = half the 32 px button).
-fn round_hover(button: &gtk::Button) -> SquircleBin {
-    let bin = hover_bin(ICON_HOVER_RADIUS, None);
-    bin.set_child(Some(button));
-    bin.set_valign(gtk::Align::Center);
-    bin.set_halign(gtk::Align::Center);
-    bin
-}
-
-fn emit(on: &OnAction, button: &gtk::Button, make: impl Fn() -> SidebarAction + 'static) {
-    let on = on.clone();
-    button.connect_clicked(move |_| on(make()));
-}
-
-/// A squircle container whose background lights up on hover (unless `base` is set).
-fn hover_bin(radius: f64, base: Option<gdk::RGBA>) -> SquircleBin {
-    let bin = SquircleBin::new(radius);
-    bin.set_background(base);
-    if base.is_none() {
-        let motion = gtk::EventControllerMotion::new();
-        let enter = bin.downgrade();
-        motion.connect_enter(move |_, _, _| {
-            if let Some(b) = enter.upgrade() {
-                b.set_background(Some(hover_bg()));
-            }
-        });
-        let leave = bin.downgrade();
-        motion.connect_leave(move |_| {
-            if let Some(b) = leave.upgrade() {
-                b.set_background(None);
-            }
-        });
-        bin.add_controller(motion);
-    }
-    bin
-}
-
-fn host_of(tab: &Tab) -> String {
-    url::Url::parse(&tab.url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_string))
-        .unwrap_or_default()
-}
-
-/// Site icon: the page's favicon when known, otherwise a coloured letter tile.
-fn favicon(tab: &Tab, size: i32, letter_class: &str, icon: Option<&gdk::Texture>) -> SquircleBin {
-    if let Some(texture) = icon {
-        let tile = SquircleBin::new(if size > 16 { 5.0 } else { FAVICON_RADIUS });
-        tile.set_size_request(size, size);
-        tile.set_valign(gtk::Align::Center);
-        tile.set_halign(gtk::Align::Center);
-        let image = gtk::Image::from_paintable(Some(texture));
-        image.set_pixel_size(size);
-        tile.set_child(Some(&image));
-        return tile;
-    }
-    let host = host_of(tab);
-    let letter = host
-        .trim_start_matches("www.")
-        .chars()
-        .next()
-        .map_or_else(|| "·".into(), |c| c.to_uppercase().to_string());
-    let tile = SquircleBin::new(if size > 16 { 6.0 } else { FAVICON_RADIUS });
-    tile.set_background(Some(tile_color(&host)));
-    tile.set_size_request(size, size);
-    tile.set_valign(gtk::Align::Center);
-    tile.set_halign(gtk::Align::Center);
-    let label = gtk::Label::builder().label(letter).css_classes([letter_class]).build();
-    tile.set_child(Some(&label));
-    tile
+    /// Tab rows of the last render (`update_rows` patches them).
+    rows: std::cell::RefCell<std::collections::HashMap<TabId, rows::RowWidgets>>,
 }
 
 impl SidebarView {
@@ -283,6 +208,7 @@ impl SidebarView {
             forward,
             on_action,
             animating: std::cell::Cell::new(false),
+            rows: std::cell::RefCell::new(std::collections::HashMap::new()),
             accent: std::cell::Cell::new(accent()),
             profile_button,
             profile_dot,
@@ -480,6 +406,7 @@ impl SidebarView {
         self.back.set_sensitive(nav.can_back);
         self.forward.set_sensitive(nav.can_forward);
         self.folders.borrow_mut().clear();
+        self.rows.borrow_mut().clear();
         while let Some(child) = self.body.first_child() {
             self.body.remove(&child);
         }
@@ -963,6 +890,7 @@ impl SidebarView {
             .margin_start(if folded { 0 } else { 10 })
             .build();
         content.append(&favicon(tab, 16, "favicon-letter", icons.get(&tab.id)));
+        let mut title_label = None;
         if folded {
             content.set_halign(gtk::Align::Center);
         } else {
@@ -978,20 +906,9 @@ impl SidebarView {
                 title.add_css_class("active");
             }
             content.append(&title);
+            title_label = Some(title);
         }
         let working = self.working.get() == Some(id);
-        if working {
-            let dot = gtk::Box::builder()
-                .css_classes(["agent-working"])
-                .width_request(8)
-                .height_request(8)
-                .valign(gtk::Align::Center)
-                .halign(gtk::Align::Center)
-                .margin_end(if folded { 0 } else { 6 })
-                .tooltip_text("Claude está usando esta aba")
-                .build();
-            content.append(&dot);
-        }
         let open = gtk::Button::builder()
             .child(&content)
             .css_classes(["flat"])
@@ -1022,9 +939,9 @@ impl SidebarView {
         }
         let bin = hover_bin(ROW_RADIUS, if is_active { Some(selected_bg()) } else { None });
         bin.set_child(Some(&row));
-        if working {
-            bin.set_border(gdk::RGBA::parse(super::agent_bar::AGENT_PURPLE).ok().map(|c| (c, 1.0)));
-        }
+        let widgets = rows::RowWidgets::new(title_label, content, open, bin.clone(), is_active);
+        widgets.set_working(working);
+        self.rows.borrow_mut().insert(id, widgets);
         self.on_right_click(&bin, MenuTarget::Tab(id));
         // Middle click closes the tab, as in other browsers.
         let middle = gtk::GestureClick::builder().button(gdk::BUTTON_MIDDLE).build();
@@ -1127,12 +1044,4 @@ impl SidebarView {
         }
         revealer.upcast()
     }
-}
-
-fn divider() -> gtk::Widget {
-    gtk::Box::builder()
-        .css_classes(["divider"])
-        .height_request(1)
-        .build()
-        .upcast()
 }

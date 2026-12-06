@@ -1,0 +1,56 @@
+{
+  "about": "Orçamentos do bench.py --check (mediana). Chave = cenário.métrica. render_p95_us = reconstrução completa da lateral (mudança estrutural, 50 abas); rows_p95_us = atualização no lugar. Ver docs/performance.md.",
+  "budgets": {
+    "startup.first_frame_ms": {
+      "max": 450
+    },
+    "idle0.cpu_pct": {
+      "max": 0.5
+    },
+    "idle0.ui_mb": {
+      "max": 120
+    },
+    "idle1.cpu_pct": {
+      "max": 0.5
+    },
+    "mem1.pss_mb": {
+      "max": 250
+    },
+    "render.rows_p95_us": {
+      "max": 2000
+    },
+    "render.render_p95_us": {
+      "max": 12000
+    },
+    "video.ui_cpu_pct": {
+      "max": 10
+    },
+    "video.cpu_pct": {
+      "max": 60
+    },
+    "twenty.peak_mb": {
+      "max": 1200
+    },
+    "twenty.mb_90s": {
+      "max": 900
+    },
+    "twenty.mb_5min": {
+      "max": 650
+    },
+    "twenty.idle_cpu_pct": {
+      "max": 1
+    },
+    "twenty.db_writes_load": {
+      "max": 15
+    },
+    "frame.frame_p95_us": {
+      "max": 5000
+    },
+    "animate.fold_frames_over_16ms": {
+      "max": 0
+    },
+    "frame.frame_p50_us": {
+      "max": 2000
+    }
+  }
+}

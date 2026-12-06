@@ -1,5 +1,7 @@
 //! Per-profile SQLite persistence of the sidebar.
 
+use std::cell::Cell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, params};
@@ -61,6 +63,69 @@ impl From<std::io::Error> for StoreError {
 
 pub struct Store {
     conn: Connection,
+    /// Hash of the session as last written or loaded: an equal session is not rewritten.
+    saved: Cell<Option<u64>>,
+    /// Visits waiting for `flush_visits` (also run when the store is dropped).
+    visits: Vec<(String, String, i64)>,
+}
+
+/// One history visit: url, title, unix seconds.
+pub type Visit = (String, String, i64);
+
+/// Everything `save` writes, hashed.
+fn session_hash(s: &Sidebar) -> u64 {
+    let mut h = DefaultHasher::new();
+    for id in s.visual_order() {
+        if let Some(t) = s.tab(id) {
+            (t.id.0, &t.url, &t.title).hash(&mut h);
+        }
+    }
+    s.pins().iter().map(|id| id.0).collect::<Vec<_>>().hash(&mut h);
+    for f in s.folders() {
+        (
+            f.id.0,
+            &f.name,
+            f.open,
+            f.tabs.iter().map(|id| id.0).collect::<Vec<_>>(),
+        )
+            .hash(&mut h);
+    }
+    s.loose().iter().map(|id| id.0).collect::<Vec<_>>().hash(&mut h);
+    s.active().map(|id| id.0).hash(&mut h);
+    h.finish()
+}
+
+/// Inserts a visit, or updates the latest one when it is the same URL within 30 minutes.
+fn insert_visit(conn: &Connection, url: &str, title: &str, at: i64) -> Result<(), StoreError> {
+    let last: Option<(i64, String, i64)> = conn
+        .query_row(
+            "SELECT id, url, visited_at FROM history ORDER BY visited_at DESC, id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    match last {
+        Some((id, last_url, last_at)) if last_url == url && at - last_at < VISIT_COLLAPSE_SECS => {
+            conn.execute(
+                "UPDATE history SET title = ?1, visited_at = ?2, search_text = ?3 WHERE id = ?4",
+                params![title, at, search_text(url, title), id],
+            )?;
+        }
+        _ => {
+            conn.execute(
+                "INSERT INTO history(url, title, visited_at, search_text) VALUES (?1, ?2, ?3, ?4)",
+                params![url, title, at, search_text(url, title)],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        // Closing the app must not lose the visits still queued; nowhere to report errors.
+        let _ = self.flush_visits();
+    }
 }
 
 impl Store {
@@ -71,11 +136,13 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         match Self::open_existing(path) {
-            Ok(conn) => Ok(Store { conn }),
+            Ok(conn) => Ok(Store::with(conn)),
+            // Locked by another process: a healthy file, not one to move aside.
+            Err(e) if is_busy(&e) => Err(e),
             Err(_) => {
-                std::fs::rename(path, backup_path(path))?;
+                move_aside(path)?;
                 let conn = Self::open_existing(path)?;
-                Ok(Store { conn })
+                Ok(Store::with(conn))
             }
         }
     }
@@ -89,15 +156,34 @@ impl Store {
             Ok(sidebar) => Ok((store, sidebar)),
             Err(_) => {
                 drop(store);
-                std::fs::rename(path, backup_path(path))?;
+                move_aside(path)?;
                 let fresh = Self::open(path)?;
                 Ok((fresh, Sidebar::new()))
             }
         }
     }
 
+    fn with(conn: Connection) -> Store {
+        Store {
+            conn,
+            saved: Cell::new(None),
+            visits: Vec::new(),
+        }
+    }
+
     fn open_existing(path: &Path) -> Result<Connection, StoreError> {
         let conn = Connection::open(path)?;
+        // WAL + NORMAL: a commit appends to the log without an fsync of the main file;
+        // on btrfs that took a save from ~12 ms to well under 1 ms. A power cut can lose
+        // the last commit, never corrupt the file.
+        // Best effort: a filesystem without shared memory (some NFS homes) refuses WAL,
+        // and the default journal still works. Corruption shows up in the checks below.
+        let mode: String = conn
+            .pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))
+            .or_else(|e| if sqlite_busy(&e) { Err(e) } else { Ok(String::new()) })?;
+        if mode.eq_ignore_ascii_case("wal") {
+            conn.pragma_update(None, "synchronous", "NORMAL")?;
+        }
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match version {
             0 => {
@@ -158,29 +244,42 @@ impl Store {
 
     /// Records a visit; a repeat of the latest URL within 30 minutes updates it instead.
     pub fn add_visit(&mut self, url: &str, title: &str, at: i64) -> Result<(), StoreError> {
-        let last: Option<(i64, String, i64)> = self
-            .conn
-            .query_row(
-                "SELECT id, url, visited_at FROM history ORDER BY visited_at DESC, id DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .ok();
-        match last {
-            Some((id, last_url, last_at)) if last_url == url && at - last_at < VISIT_COLLAPSE_SECS => {
-                self.conn.execute(
-                    "UPDATE history SET title = ?1, visited_at = ?2, search_text = ?3 WHERE id = ?4",
-                    params![title, at, search_text(url, title), id],
-                )?;
-            }
-            _ => {
-                self.conn.execute(
-                    "INSERT INTO history(url, title, visited_at, search_text) VALUES (?1, ?2, ?3, ?4)",
-                    params![url, title, at, search_text(url, title)],
-                )?;
+        self.add_visits(&[(url.to_string(), title.to_string(), at)])
+    }
+
+    /// Records several visits in one transaction, in order (same rule as `add_visit`).
+    pub fn add_visits(&mut self, visits: &[Visit]) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        for (url, title, at) in visits {
+            insert_visit(&tx, url, title, *at)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Queues a visit in memory; `flush_visits` (or dropping the store) writes the queue.
+    pub fn queue_visit(&mut self, url: &str, title: &str, at: i64) {
+        self.visits.push((url.to_string(), title.to_string(), at));
+    }
+
+    pub fn has_queued_visits(&self) -> bool {
+        !self.visits.is_empty()
+    }
+
+    /// Writes the queued visits in one transaction; returns how many. On error they stay
+    /// queued for the next try.
+    pub fn flush_visits(&mut self) -> Result<usize, StoreError> {
+        if self.visits.is_empty() {
+            return Ok(0);
+        }
+        let queued = std::mem::take(&mut self.visits);
+        match self.add_visits(&queued) {
+            Ok(()) => Ok(queued.len()),
+            Err(e) => {
+                self.visits = queued;
+                Err(e)
             }
         }
-        Ok(())
     }
 
     fn history_query(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<HistoryEntry>, StoreError> {
@@ -197,8 +296,10 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// Distinct URLs whose URL or title contains `query`, newest first.
-    pub fn search_history(&self, query: &str, limit: usize) -> Result<Vec<HistoryEntry>, StoreError> {
+    /// Distinct URLs whose URL or title contains `query`, newest first (queued visits
+    /// included: they are written first).
+    pub fn search_history(&mut self, query: &str, limit: usize) -> Result<Vec<HistoryEntry>, StoreError> {
+        self.flush_visits()?;
         let pattern = format!("%{}%", fold(query).replace('%', "\\%").replace('_', "\\_"));
         self.history_query(
             "SELECT url, title, MAX(visited_at) AS at FROM history
@@ -208,8 +309,9 @@ impl Store {
         )
     }
 
-    /// Latest visits (one per URL), newest first.
-    pub fn recent_history(&self, limit: usize) -> Result<Vec<HistoryEntry>, StoreError> {
+    /// Latest visits (one per URL), newest first (queued visits included).
+    pub fn recent_history(&mut self, limit: usize) -> Result<Vec<HistoryEntry>, StoreError> {
+        self.flush_visits()?;
         self.history_query(
             "SELECT url, title, MAX(visited_at) AS at FROM history GROUP BY url ORDER BY at DESC LIMIT ?1",
             &[&(limit as i64)],
@@ -217,7 +319,9 @@ impl Store {
     }
 
     /// Deletes visits at or after `since` (unix seconds), or everything with `None`.
+    /// Queued visits in that range are dropped too, so they can't come back on the next flush.
     pub fn clear_history(&mut self, since: Option<i64>) -> Result<(), StoreError> {
+        self.visits.retain(|(_, _, at)| since.is_some_and(|t| *at < t));
         match since {
             Some(t) => self
                 .conn
@@ -247,8 +351,14 @@ impl Store {
         Ok(())
     }
 
-    /// Replaces everything stored with the given sidebar, in one transaction.
-    pub fn save(&mut self, s: &Sidebar) -> Result<(), StoreError> {
+    /// Replaces everything stored with the given sidebar, in one transaction. Returns
+    /// `false` without touching the disk when the session equals the last one written or
+    /// loaded.
+    pub fn save(&mut self, s: &Sidebar) -> Result<bool, StoreError> {
+        let hash = session_hash(s);
+        if self.saved.get() == Some(hash) {
+            return Ok(false);
+        }
         let tx = self.conn.transaction()?;
         for t in TABLES {
             tx.execute(&format!("DELETE FROM {t}"), [])?;
@@ -286,7 +396,8 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(())
+        self.saved.set(Some(hash));
+        Ok(true)
     }
 
     pub fn load(&self) -> Result<Sidebar, StoreError> {
@@ -338,12 +449,64 @@ impl Store {
             .ok()
             .and_then(|v| v.parse().ok())
             .map(TabId);
-        Ok(Sidebar::from_parts(tabs, pins, folders, loose, active))
+        let sidebar = Sidebar::from_parts(tabs, pins, folders, loose, active);
+        self.saved.set(Some(session_hash(&sidebar)));
+        Ok(sidebar)
     }
+}
+
+fn sqlite_busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e,
+        rusqlite::Error::SqliteFailure(f, _)
+            if matches!(f.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+fn is_busy(e: &StoreError) -> bool {
+    matches!(e, StoreError::Sqlite(e) if sqlite_busy(e))
+}
+
+/// Renames the database to `<name>.bak`, and its WAL and shared-memory files with it, so
+/// an old log is never replayed onto the fresh file.
+fn move_aside(path: &Path) -> Result<(), StoreError> {
+    std::fs::rename(path, backup_path(path))?;
+    for suffix in ["-wal", "-shm"] {
+        let mut side = path.as_os_str().to_os_string();
+        side.push(suffix);
+        let side = PathBuf::from(side);
+        if side.exists() {
+            std::fs::rename(&side, backup_path(&side))?;
+        }
+    }
+    Ok(())
 }
 
 fn backup_path(path: &Path) -> PathBuf {
     let mut name = path.file_name().map_or_default(std::ffi::OsStr::to_os_string);
     name.push(".bak");
     path.with_file_name(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_aside_takes_the_wal_and_shm_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("cesar.db");
+        for (name, body) in [("cesar.db", "db"), ("cesar.db-wal", "wal"), ("cesar.db-shm", "shm")] {
+            std::fs::write(dir.path().join(name), body).unwrap();
+        }
+        move_aside(&db).unwrap();
+        for (name, body) in [
+            ("cesar.db.bak", "db"),
+            ("cesar.db-wal.bak", "wal"),
+            ("cesar.db-shm.bak", "shm"),
+        ] {
+            assert_eq!(std::fs::read_to_string(dir.path().join(name)).unwrap(), body);
+        }
+        assert!(!dir.path().join("cesar.db-wal").exists());
+    }
 }

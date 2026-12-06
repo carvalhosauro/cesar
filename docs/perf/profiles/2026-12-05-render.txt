@@ -1,0 +1,97 @@
+# perf: render, 25s, commit 9afee0e
+## Time per process
+    80.38%  WebKitWebProces
+     7.26%  cesar          
+     6.96%  bwrap          
+     2.49%  eadedCompositor
+     1.45%  xdg-dbus-proxy 
+     0.47%  ReceiveQueue   
+     0.34%  WebKitNetworkPr
+     0.27%  gdbus          
+     0.10%  VBlankMonitor  
+     0.10%  gmain          
+     0.10%  pool-0         
+     0.06%  persistent     
+     0.01%  PressureMonitor
+## UI process (cesar): per library
+     1.94%  libglib-2.0.so.0.8600.5          
+     1.77%  libgobject-2.0.so.0.8600.5       
+     1.16%  libc.so.6                        
+     0.69%  libgtk-4.so.1.2000.4             
+     0.69%  [kernel.kallsyms]                
+     0.32%  libwebkitgtk-6.0.so.4.19.5       
+     0.26%  libjavascriptcoregtk-6.0.so.1.8.9
+     0.12%  [vdso]                           
+     0.10%  cesar                            
+     0.10%  libgio-2.0.so.0.8600.5           
+     0.06%  libadwaita-1.so.0                
+     0.04%  libm.so.6                        
+     0.01%  libatomic.so.1.2.0               
+     0.00%  libsqlite3.so.3.50.2             
+## UI process: top symbols, self
+     0.35%  [.] _int_malloc
+     0.33%  [.] g_hash_table_lookup
+     0.23%  [.] g_pointer_bit_lock_and_get
+     0.22%  [.] type_node_check_conformities_UorL
+     0.20%  [.] g_mutex_lock
+     0.19%  [.] g_source_unref_internal
+     0.14%  [.] g_datalist_id_update_atomic
+     0.14%  [.] g_type_check_instance_is_a
+     0.12%  [.] __libc_malloc2
+     0.11%  [.] g_source_ref
+     0.10%  [.] g_closure_unref
+     0.10%  [.] signal_emit_valist_unlocked
+     0.10%  [.] object_ref
+     0.10%  [.] __libc_calloc2
+     0.10%  [.] malloc
+     0.10%  [.] g_type_check_instance_is_fundamentally_a
+     0.08%  [.] malloc_consolidate
+     0.07%  [.] 0x0000000000000a49
+     0.07%  [.] g_source_iter_next
+     0.07%  [.] pthread_rwlock_unlock@@GLIBC_2.34
+     0.07%  [.] g_object_unref
+     0.07%  [.] g_type_create_instance
+     0.07%  [.] g_hash_table_insert
+     0.07%  [.] __memmove_evex_unaligned_erms
+     0.07%  [.] _int_free_chunk
+## UI process: top symbols, inclusive
+     2.34%     0.00%  [.] <glib::object::Object>::new_internal
+     2.25%     0.06%  [.] g_object_new_internal.part.0
+     2.20%     0.02%  [.] g_object_new_with_properties
+     1.95%     0.00%  [.] 0x0054000100000000
+     1.77%     0.00%  [.] 0000000000000000
+     1.73%     0.00%  [.] <cesar::ui::sidebar_view::SidebarView>::render
+     1.64%     0.07%  [.] g_type_create_instance
+     1.56%     0.00%  [.] 0x0054000300000000
+     1.53%     0.00%  [.] 0x0000000000000003
+     1.49%     0.00%  [.] 0x000055e76217cf40
+     1.49%     0.00%  [.] 0x000055e762261cb0
+     1.40%     0.00%  [.] cesar::main
+     1.40%     0.00%  [.] g_application_run
+     1.40%     0.00%  [.] g_main_context_iterate_unlocked.isra.0
+     1.40%     0.00%  [.] g_main_context_iteration
+     1.28%     0.07%  [.] g_object_unref
+     1.15%     0.00%  [.] g_object_new
+     1.02%     0.00%  [.] gtk_widget_init
+     1.01%     0.00%  [.] gtk_box_dispose
+     1.01%     0.00%  [.] gtk_scrolled_window_dispose.lto_priv.0
+     1.01%     0.00%  [.] gtk_viewport_dispose
+     0.90%     0.00%  [.] glib::subclass::object::dispose::<cesar::ui::squircle_bin::imp::SquircleBin>
+     0.88%     0.00%  [.] 0x0000000000000048
+     0.88%     0.00%  [.] 0x00007fe470ff8465
+     0.80%     0.03%  [.] g_object_new_valist
+     0.71%     0.10%  [.] signal_emit_valist_unlocked
+     0.71%     0.00%  [.] g_signal_emit
+     0.71%     0.00%  [.] g_signal_emit_valist
+     0.71%     0.00%  [.] object_set_property
+     0.63%     0.04%  [.] g_signal_connect_data
+     0.60%     0.00%  [.] do_syscall_64
+     0.60%     0.00%  [.] entry_SYSCALL_64_after_hwframe
+     0.55%     0.00%  [.] gtk_widget_unparent
+     0.54%     0.00%  [.] <cesar::webkit_factory::WebKitFactory as cesar::engine::ViewFactory>::create
+     0.54%     0.00%  [.] API::ContentRuleList::~ContentRuleList()
+     0.54%     0.00%  [.] WebKit::WebPageProxy::launchProcess(WebCore::Site const&, WebKit::WebPageProxy::ProcessLaunchReason)
+     0.54%     0.00%  [.] WebKit::WebPageProxy::loadRequest(WebCore::ResourceRequest&&, WebCore::ShouldOpenExternalURLsPolicy, WebCore::NavigationUpgradeToHTTPSBehavior, std::unique_ptr<WebKit::NavigationActionData, std::default_delete<WebKit::NavigationActionData> >&&, API::Object*, bool)
+     0.54%     0.00%  [.] webkit_web_view_load_uri
+     0.54%     0.00%  [.] 0x8b4cfb8948535641
+     0.54%     0.00%  [.] 0x0000000000000006

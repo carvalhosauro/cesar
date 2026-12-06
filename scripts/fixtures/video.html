@@ -1,0 +1,9 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fixture vídeo</title>
+<style>html,body{margin:0;background:#000}video{width:100vw;height:100vh;object-fit:contain}</style></head>
+<body><video id="v" muted loop autoplay playsinline></video>
+<script>
+// bench.py serves this folder over HTTP and passes the generated WebM as ?src= (WebKit
+// does not play media from file://).
+document.getElementById("v").src = new URLSearchParams(location.search).get("src");
+</script></body></html>

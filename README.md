@@ -18,8 +18,9 @@ O nome e o logo são do meu gato, o Cesar.</p>
 - **Perfis**, cada um com logins, histórico, abas, cor, busca padrão e bloqueio de
   anúncios próprios, e **janela anônima** (Ctrl+Shift+N) que não grava nada no disco.
 - **Bloqueador de anúncios** embutido (EasyList/EasyPrivacy, atualizado diariamente).
-- **Memória contida**: abas ociosas dormem e recarregam ao voltar. Medido com 20 sites
-  abertos: 843 MB no total (`docs/agent.md`).
+- **Leve e medido**: abas ociosas dormem e recarregam ao voltar; parado, o Cesar fica perto
+  de 0 % de CPU, e com os mesmos 20 sites usou 35–59 % menos memória que o Brave. Toda
+  mudança passa por um portão de performance (`docs/performance.md`).
 - **Zoom por site**, Ctrl+clique abre em segundo plano, clique do meio fecha a aba,
   e DevTools (F12).
 - **Cantos squircle (G2)** em toda a interface e animações que saem do elemento que

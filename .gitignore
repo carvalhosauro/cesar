@@ -9,3 +9,5 @@
 #/target
 __pycache__/
 mutants.out*/
+scripts/fixtures/*.webm
+scripts/__pycache__/

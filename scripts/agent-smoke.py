@@ -2,7 +2,8 @@
 """End-to-end check of the agent bridge: starts Cesar with empty data folders, drives
 it through cesar-mcp and checks every tool. Exits 0 and prints OK when all pass.
 
-Needs a graphical session and no other Cesar running (the app is single-instance).
+Needs a graphical session. Runs as instance "smoke" (CESAR_INSTANCE), so it does not
+touch a Cesar already open.
 """
 import base64, importlib.util, json, os, subprocess, sys, tempfile, time
 
@@ -35,14 +36,16 @@ def ref_of(outline, label):
 
 
 def main():
-    if subprocess.run(["pgrep", "-x", "cesar"], capture_output=True).returncode == 0:
-        sys.exit("Feche o Cesar antes (o app é instância única).")
+    # A separate instance (own app id and socket): the browser in daily use can stay open.
+    os.environ["CESAR_INSTANCE"] = "smoke"
+    sock = os.path.join(os.environ["XDG_RUNTIME_DIR"], "cesar-smoke", "agent.sock")
+    if os.path.exists(sock):
+        os.remove(sock)  # leftover of a killed run; the app makes a new one
     subprocess.run(["cargo", "build", "-q", "--manifest-path", os.path.join(ROOT, "Cargo.toml")], check=True)
     tmp = tempfile.mkdtemp(prefix="cesar-smoke-")
     env = dict(os.environ, XDG_DATA_HOME=f"{tmp}/data", XDG_CACHE_HOME=f"{tmp}/cache", CESAR_AGENT_CONFIRM_SECONDS="3", CESAR_AGENT_ALLOW_FILE="1")
     app = subprocess.Popen([os.path.join(ROOT, "target", "debug", "cesar")], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        sock = os.path.join(os.environ["XDG_RUNTIME_DIR"], "cesar", "agent.sock")
         for _ in range(50):
             if os.path.exists(sock):
                 break
@@ -97,6 +100,15 @@ def main():
         check("tabs_list marks the agent's tab", '"agent":true' in t.replace(" ", ""), t)
         r, t = call("tab_close", {"tab": tab})
         check("tab_close closes", not r["isError"], t)
+        # Logout/shutdown send SIGTERM: a change made a moment before must be saved
+        # (the session is otherwise written up to 4 s later).
+        call("tab_open", {"url": CONSOLE + "?sigterm"})
+        app.terminate()
+        app.wait(10)
+        import sqlite3
+        db = sqlite3.connect(f"{tmp}/data/cesar-instances/smoke/cesar/profiles/cesar--agente/cesar.db")
+        urls = [u for (u,) in db.execute("SELECT url FROM tab")]
+        check("SIGTERM saves the session first", any(u.endswith("?sigterm") for u in urls), str(urls))
     finally:
         app.terminate()
         try:

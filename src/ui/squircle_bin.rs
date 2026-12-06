@@ -33,6 +33,40 @@ pub fn to_gsk_path(segs: &[Seg]) -> gsk::Path {
     b.to_path()
 }
 
+/// Draws `node` clipped to the squircle. GSK rasterizes a fill clip on the CPU and uploads
+/// it every frame, so a window-sized fill cost ~27% of a core during video. Only the four
+/// corner squares (where the outline curves) go through the fill; the rest uses plain
+/// rectangle clips, which the GPU does for free. Neighbouring regions overlap by 1 px
+/// on a straight stretch of the outline: at fractional scale their antialiased edges
+/// would otherwise leave hairline seams (opaque pages look the same; a translucent
+/// child is drawn twice along those 1 px lines).
+fn clip_squircle(snapshot: &gtk::Snapshot, node: &gsk::RenderNode, w: f64, h: f64, r: f64) {
+    let rect = |(x, y, rw, rh): super::squircle::Rect| graphene::Rect::new(x as f32, y as f32, rw as f32, rh as f32);
+    let Some(plan) = super::squircle::clip_plan(w, h, r, CORNER_SMOOTHING) else {
+        snapshot.push_fill(
+            &to_gsk_path(&squircle(w, h, r, CORNER_SMOOTHING)),
+            gsk::FillRule::Winding,
+        );
+        snapshot.append_node(node);
+        snapshot.pop();
+        return;
+    };
+    for band in plan.bands {
+        snapshot.push_clip(&rect(band));
+        snapshot.append_node(node);
+        snapshot.pop();
+    }
+    let path = to_gsk_path(&squircle(w, h, r, CORNER_SMOOTHING));
+    let e = plan.side;
+    for (x, y) in [(0.0, 0.0), (w - e, 0.0), (0.0, h - e), (w - e, h - e)] {
+        snapshot.push_clip(&rect((x, y, e, e)));
+        snapshot.push_fill(&path, gsk::FillRule::Winding);
+        snapshot.append_node(node);
+        snapshot.pop();
+        snapshot.pop();
+    }
+}
+
 mod imp {
     use std::cell::{Cell, RefCell};
 
@@ -85,21 +119,23 @@ mod imp {
                 return;
             }
             let r = self.radius.get();
-            let path = to_gsk_path(&squircle(w, h, r, CORNER_SMOOTHING));
             let bounds = graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
-            if self.fallback_rounded.get() {
-                let rr = gsk::RoundedRect::from_rect(bounds, r as f32);
-                snapshot.push_rounded_clip(&rr);
-            } else {
-                snapshot.push_fill(&path, gsk::FillRule::Winding);
-            }
+            let content = gtk::Snapshot::new();
             if let Some(bg) = self.background.borrow().as_ref() {
-                snapshot.append_color(bg, &bounds);
+                content.append_color(bg, &bounds);
             }
             if let Some(c) = self.child.borrow().as_ref() {
-                obj.snapshot_child(c, snapshot);
+                obj.snapshot_child(c, &content);
             }
-            snapshot.pop();
+            if let Some(node) = content.to_node() {
+                if self.fallback_rounded.get() {
+                    snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(bounds, r as f32));
+                    snapshot.append_node(&node);
+                    snapshot.pop();
+                } else {
+                    clip_squircle(snapshot, &node, w, h, r);
+                }
+            }
             if let Some((color, width)) = self.border.borrow().as_ref() {
                 let stroke = gsk::Stroke::new(*width);
                 let dash = self.dash.borrow();

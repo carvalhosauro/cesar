@@ -1,0 +1,68 @@
+{
+ "schema": 1,
+ "date": "2026-12-05",
+ "commit": "e9b6759",
+ "dirty": false,
+ "label": "recheck",
+ "profile": "profiling",
+ "machine": {
+  "kernel": "7.3.3-100.fc43.x86_64",
+  "cpus": 8,
+  "ram_mb": 7669
+ },
+ "scenarios": {
+  "startup": {
+   "median": {
+    "socket_ms": 123,
+    "first_frame_ms": 258
+   },
+   "spread_pct": {
+    "socket_ms": 0.0,
+    "first_frame_ms": 3.1
+   },
+   "runs": [
+    {
+     "socket_ms": 123,
+     "first_frame_ms": 260
+    },
+    {
+     "socket_ms": 123,
+     "first_frame_ms": 258
+    },
+    {
+     "socket_ms": 123,
+     "first_frame_ms": 252
+    }
+   ]
+  },
+  "mem1": {
+   "median": {
+    "pss_mb": 232.3,
+    "ui_mb": 99.6,
+    "page_mb": 103.4
+   },
+   "spread_pct": {
+    "pss_mb": 0.2,
+    "ui_mb": 0.4,
+    "page_mb": 0.3
+   },
+   "runs": [
+    {
+     "pss_mb": 232.3,
+     "ui_mb": 99.6,
+     "page_mb": 103.6
+    },
+    {
+     "pss_mb": 232.3,
+     "ui_mb": 100.0,
+     "page_mb": 103.4
+    },
+    {
+     "pss_mb": 231.8,
+     "ui_mb": 99.6,
+     "page_mb": 103.3
+    }
+   ]
+  }
+ }
+}

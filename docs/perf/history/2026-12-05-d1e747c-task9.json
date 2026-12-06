@@ -1,0 +1,28 @@
+{
+ "schema": 1,
+ "date": "2026-12-05",
+ "commit": "d1e747c",
+ "dirty": true,
+ "label": "task9",
+ "profile": "profiling",
+ "machine": {
+  "kernel": "7.3.3-100.fc43.x86_64",
+  "cpus": 8,
+  "ram_mb": 7669
+ },
+ "scenarios": {
+  "animate": {
+   "median": {
+    "fold_worst_us": 6361,
+    "fold_frames_over_16ms": 0
+   },
+   "spread_pct": {},
+   "runs": [
+    {
+     "fold_worst_us": 6361,
+     "fold_frames_over_16ms": 0
+    }
+   ]
+  }
+ }
+}

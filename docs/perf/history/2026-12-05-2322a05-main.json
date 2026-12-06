@@ -1,0 +1,47 @@
+{
+ "schema": 1,
+ "date": "2026-12-05",
+ "commit": "e9b6759",
+ "dirty": true,
+ "label": "main",
+ "profile": "profiling",
+ "machine": {
+  "kernel": "7.3.3-100.fc43.x86_64",
+  "cpus": 8,
+  "ram_mb": 7669
+ },
+ "scenarios": {
+  "idle1": {
+   "median": {
+    "cpu_pct": 0.0,
+    "ui_cpu_pct": 0.0,
+    "wakeups_s": 0.3,
+    "write_kb": 4
+   },
+   "spread_pct": {},
+   "runs": [
+    {
+     "cpu_pct": 0.0,
+     "ui_cpu_pct": 0.0,
+     "wakeups_s": 0.3,
+     "write_kb": 4
+    }
+   ]
+  },
+  "mem1": {
+   "median": {
+    "pss_mb": 215.6,
+    "ui_mb": 90.3,
+    "page_mb": 97.3
+   },
+   "spread_pct": {},
+   "runs": [
+    {
+     "pss_mb": 215.6,
+     "ui_mb": 90.3,
+     "page_mb": 97.3
+    }
+   ]
+  }
+ }
+}

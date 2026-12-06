@@ -1,0 +1,79 @@
+{
+ "schema": 1,
+ "date": "2026-12-05",
+ "commit": "9afee0e",
+ "dirty": true,
+ "label": "task6b",
+ "profile": "profiling",
+ "machine": {
+  "kernel": "7.3.3-100.fc43.x86_64",
+  "cpus": 8,
+  "ram_mb": 7669
+ },
+ "scenarios": {
+  "render": {
+   "median": {
+    "render_p50_us": 5404,
+    "render_p95_us": 9386,
+    "render_max_us": 10191,
+    "rows_p95_us": 201,
+    "renders": 151,
+    "renders_full": 51,
+    "renders_rows": 102,
+    "saves": 2,
+    "save_skips": 1,
+    "save_p95_us": 345
+   },
+   "spread_pct": {
+    "render_p50_us": 2.9,
+    "render_p95_us": 1.3,
+    "render_max_us": 10.0,
+    "rows_p95_us": 5.5,
+    "renders": 0.0,
+    "renders_full": 0.0,
+    "renders_rows": 0.0,
+    "saves": 0.0,
+    "save_skips": 0.0,
+    "save_p95_us": 50.7
+   },
+   "runs": [
+    {
+     "render_p50_us": 5265,
+     "render_p95_us": 9386,
+     "render_max_us": 10191,
+     "rows_p95_us": 207,
+     "renders": 151,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 2,
+     "save_skips": 1,
+     "save_p95_us": 345
+    },
+    {
+     "render_p50_us": 5404,
+     "render_p95_us": 9435,
+     "render_max_us": 10019,
+     "rows_p95_us": 196,
+     "renders": 151,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 2,
+     "save_skips": 1,
+     "save_p95_us": 338
+    },
+    {
+     "render_p50_us": 5422,
+     "render_p95_us": 9314,
+     "render_max_us": 11041,
+     "rows_p95_us": 201,
+     "renders": 151,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 2,
+     "save_skips": 1,
+     "save_p95_us": 513
+    }
+   ]
+  }
+ }
+}

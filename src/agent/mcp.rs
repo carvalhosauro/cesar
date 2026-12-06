@@ -142,7 +142,7 @@ mod tests {
         let v = reply(handle_message(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#));
         assert_eq!(v["id"], "a");
         let tools = v["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 14);
+        assert_eq!(tools.len(), 16);
         assert!(
             tools
                 .iter()

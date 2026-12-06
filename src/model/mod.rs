@@ -1,3 +1,4 @@
+pub mod render_diff;
 mod sidebar;
 mod tab;
 

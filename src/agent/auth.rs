@@ -10,9 +10,10 @@ pub struct AgentPaths {
     pub token: PathBuf,
 }
 
-/// `<runtime>/cesar/agent.sock` and `<runtime>/cesar/agent.token`.
-pub fn agent_paths(runtime_dir: &Path) -> AgentPaths {
-    let dir = runtime_dir.join("cesar");
+/// `<runtime>/cesar/agent.sock` and `<runtime>/cesar/agent.token`; a named instance uses
+/// `<runtime>/cesar-<name>/`.
+pub fn agent_paths(runtime_dir: &Path, instance: Option<&str>) -> AgentPaths {
+    let dir = runtime_dir.join(instance.map_or_else(|| "cesar".to_string(), |n| format!("cesar-{n}")));
     AgentPaths {
         socket: dir.join("agent.sock"),
         token: dir.join("agent.token"),
@@ -99,8 +100,11 @@ mod tests {
     #[test]
     fn token_file_is_private() {
         let dir = tempfile::tempdir().unwrap();
-        let p = agent_paths(dir.path());
+        let p = agent_paths(dir.path(), None);
         assert_eq!(p.socket, dir.path().join("cesar/agent.sock"));
+        let bench = agent_paths(dir.path(), Some("bench"));
+        assert_eq!(bench.socket, dir.path().join("cesar-bench/agent.sock"));
+        assert_eq!(bench.token, dir.path().join("cesar-bench/agent.token"));
         let t = new_token();
         assert_eq!(t.len(), 64);
         assert!(t.chars().all(|c| c.is_ascii_hexdigit()));
@@ -115,7 +119,7 @@ mod tests {
     #[test]
     fn private_check_refuses_shared_folders() {
         let dir = tempfile::tempdir().unwrap();
-        let p = agent_paths(dir.path());
+        let p = agent_paths(dir.path(), None);
         assert!(check_private(&p).is_err(), "missing files");
         write_token(&p, &new_token()).unwrap();
         assert!(check_private(&p).is_ok());
