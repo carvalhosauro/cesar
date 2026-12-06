@@ -59,7 +59,7 @@ Escolhida pelo dono: **B**, porque o Flatpak já traz GStreamer.
 - **Mudança do cursor:** quem decide o visual é o JS da página (`__cesar.cursorStyle(badge)`), não o Rust.
 - **Limite:** 5 minutos por gravação; ao chegar, a gravação para sozinha e o arquivo fica válido.
 - **Uma gravação por vez.** `record_start` com uma gravação em andamento responde erro. `record_stop` sem gravação responde erro.
-- **Arquivo:** `$XDG_RUNTIME_DIR` não serve (tmpfs pequeno). Vai para a pasta Vídeos do usuário (`glib::user_special_dir`, que respeita o `XDG_VIDEOS_DIR`; sem ela, `~/Videos`) em `Cesar/` com nome `cesar-AAAA-MM-DD-HHMMSS.webm`.
+- **Arquivo:** `$XDG_RUNTIME_DIR` não serve (tmpfs pequeno). Vai para a pasta Vídeos do usuário (`glib::user_special_dir`, que lê o `XDG_VIDEOS_DIR` de `~/.config/user-dirs.dirs`; a variável de ambiente sozinha é ignorada; sem ela, `~/Videos`) em `Cesar/` com nome `cesar-AAAA-MM-DD-HHMMSS.webm`.
 - **Parar o agente** (botão Parar da faixa) também encerra a gravação, finalizando o arquivo.
 - **Fechar a aba ou o Cesar** durante a gravação finaliza o arquivo (EOS) antes de sair.
 - **Estados:** `ocioso`, `gravando`, `encerrada` (terminou sozinha: limite de 5 min, Parar ou aba fechada). Em `encerrada` o arquivo já está válido e o caminho fica guardado até o próximo `record_stop`, que o devolve e volta a `ocioso`. `record_stop` em `ocioso` é erro. `record_start` em `gravando` é erro; em `encerrada`, descarta o caminho guardado e começa outra gravação.

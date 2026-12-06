@@ -73,6 +73,8 @@ Sem `tab`, vale a aba em que o agente trabalhou por último (`"agent": true` em
 `tabs_list`). O agente não abre arquivos locais (`file:`).
 
 Limites conhecidos:
+- Se a página muda de tamanho durante uma gravação (janela redimensionada), o vídeo
+  mantém o tamanho do início e o conteúdo sai esticado ou achatado.
 - Cliques e digitação são eventos disparados por JS, não input real do WebKit
   (`isTrusted` é falso). Alguns sites podem ignorá-los.
 - Os `[ref]` ficam como atributos `data-cesar-ref` na página, porque o estado do
@@ -89,10 +91,14 @@ Limites conhecidos:
 `record_start` grava a página da aba em vídeo para demos; `record_stop` encerra e
 devolve o caminho do arquivo.
 
-- **Destino:** a pasta Vídeos do usuário (a de `user-dirs.dirs`; sem ela, `~/Videos`)
-  em `Cesar/cesar-AAAA-MM-DD-HHMMSS.webm`. VP9, ~15 quadros por segundo, no tamanho
+- **Destino:** a pasta Vídeos do usuário em `Cesar/cesar-AAAA-MM-DD-HHMMSS.webm`. O
+  GLib a lê de `XDG_VIDEOS_DIR` em `~/.config/user-dirs.dirs` (uma variável de ambiente
+  `XDG_VIDEOS_DIR` sozinha é ignorada); sem ela, `~/Videos`. VP9, ~15 quadros por segundo, no tamanho
   da página em pixels CSS (até 1920×1080).
 - **Limite:** 5 minutos. Ao chegar, a gravação para sozinha e o arquivo fica válido.
+- **Gravação sem quadros:** se ela termina antes do primeiro quadro (um `record_stop`
+  logo depois do `record_start`, ou a aba fechada na hora), não fica arquivo e o
+  `record_stop` responde erro: espere um instante depois do `record_start`.
 - **Uma por vez:** `record_start` com uma gravação em andamento é erro, e `record_stop`
   sem gravação também.
 - **Estados:** ocioso, gravando e encerrada. A gravação encerra sozinha pelo limite,
@@ -109,7 +115,7 @@ devolve o caminho do arquivo.
 - **Selo:** desligado por padrão. A seta fica neutra (preta, contorno branco), sem a
   etiqueta "Claude" e sem nada que identifique o agente. Com `badge: true`, a seta
   fica roxa com "Claude" e aparece a pílula "Agente de IA" no canto do vídeo.
-- **Custo:** só existe timer e pipeline enquanto grava (~42 % de um núcleo numa
+- **Custo:** só existe timer e pipeline enquanto grava (~45 % de um núcleo numa
   página leve). Depois do `record_stop` a CPU volta ao idle, mas parte da memória
   usada fica com o processo até ele fechar. Os números estão em
   `docs/performance.md` (cenário `record`).

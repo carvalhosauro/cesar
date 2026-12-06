@@ -53,13 +53,13 @@
       "max": 2000
     },
     "record.cpu_pct": {
-      "max": 55
+      "max": 60
     },
     "record.ui_cpu_pct": {
-      "max": 42
+      "max": 45
     },
     "record.pss_mb": {
-      "max": 750
+      "max": 560
     },
     "record.frames_skipped": {
       "max": 15
@@ -68,7 +68,7 @@
       "max": 0.5
     },
     "record.idle_after_ui_mb": {
-      "max": 230
+      "max": 150
     }
   }
 }

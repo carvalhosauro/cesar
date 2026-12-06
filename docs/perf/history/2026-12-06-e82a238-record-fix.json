@@ -1,0 +1,80 @@
+{
+ "schema": 1,
+ "date": "2026-12-06",
+ "commit": "e82a238",
+ "dirty": true,
+ "label": "record-fix",
+ "profile": "profiling",
+ "machine": {
+  "kernel": "7.3.3-100.fc43.x86_64",
+  "cpus": 8,
+  "ram_mb": 7669
+ },
+ "scenarios": {
+  "_failed": [],
+  "_skipped": [],
+  "record": {
+   "median": {
+    "cpu_pct": 38.95,
+    "ui_cpu_pct": 28.76,
+    "pss_mb": 493.3,
+    "ui_mb": 206.2,
+    "frames": 303,
+    "frames_skipped": 0,
+    "idle_after_cpu_pct": 0.23,
+    "idle_after_ui_cpu_pct": 0.02,
+    "idle_after_wakeups_s": 1.2,
+    "idle_after_ui_mb": 118.4
+   },
+   "spread_pct": {
+    "cpu_pct": 30.5,
+    "ui_cpu_pct": 28.4,
+    "pss_mb": 2.4,
+    "ui_mb": 3.4,
+    "frames": 0.0,
+    "idle_after_cpu_pct": 391.3,
+    "idle_after_ui_cpu_pct": 3150.0,
+    "idle_after_wakeups_s": 933.3,
+    "idle_after_ui_mb": 6.1
+   },
+   "runs": [
+    {
+     "cpu_pct": 38.95,
+     "ui_cpu_pct": 28.76,
+     "pss_mb": 490.5,
+     "ui_mb": 206.2,
+     "frames": 303,
+     "frames_skipped": 0,
+     "idle_after_cpu_pct": 0.23,
+     "idle_after_ui_cpu_pct": 0.02,
+     "idle_after_wakeups_s": 1.2,
+     "idle_after_ui_mb": 118.4
+    },
+    {
+     "cpu_pct": 49.28,
+     "ui_cpu_pct": 36.0,
+     "pss_mb": 493.3,
+     "ui_mb": 206.2,
+     "frames": 303,
+     "frames_skipped": 0,
+     "idle_after_cpu_pct": 0.9,
+     "idle_after_ui_cpu_pct": 0.63,
+     "idle_after_wakeups_s": 11.4,
+     "idle_after_ui_mb": 125.5
+    },
+    {
+     "cpu_pct": 37.4,
+     "ui_cpu_pct": 27.82,
+     "pss_mb": 502.5,
+     "ui_mb": 213.3,
+     "frames": 303,
+     "frames_skipped": 0,
+     "idle_after_cpu_pct": 0.0,
+     "idle_after_ui_cpu_pct": 0.0,
+     "idle_after_wakeups_s": 0.2,
+     "idle_after_ui_mb": 118.3
+    }
+   ]
+  }
+ }
+}

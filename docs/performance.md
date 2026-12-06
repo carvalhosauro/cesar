@@ -106,22 +106,24 @@ Medições feitas antes deste plano, fora do repositório. Detalhes em `~/repo/m
 
 ## Gravação pelo agente (2026-12-06)
 
-`docs/perf/history/2026-12-06-641cee6-record.json`, mediana de 3, build `profiling`, `bench.py --repeat 3 idle1 record` (os dois na mesma sessão). Página `form.html` 1020×784 (aprox.), janela do agente minimizada.
+`docs/perf/history/2026-12-06-e82a238-record-fix2.json`, mediana de 3, build `profiling`, `bench.py --repeat 3 record`. Página `form.html` (~1020×784), janela do agente minimizada. "Antes" = primeira medição (`2026-12-06-641cee6-record.json`), antes de `lag-in-frames=0 threads=2` no `vp9enc` e de entregar os bytes do snapshot ao GStreamer sem cópia.
 
-| Métrica | Valor | Orçamento |
-|---|---|---|
-| `record.cpu_pct` (árvore, durante a gravação) | 42,1 % de um núcleo | ≤ 55 |
-| `record.ui_cpu_pct` (snapshot, conversão e VP9 na interface) | 32,9 % | ≤ 42 |
-| `record.pss_mb` / `record.ui_mb` | 669,7 / 379,5 MB (`mem1`: ~226 / ~90) | ≤ 750 / — |
-| `record.frames` / `record.frames_skipped` (20 s) | 302 / 0 (15,1 quadros/s) | — / ≤ 15 |
-| `record.idle_after_cpu_pct` (60 s, 8 s depois do `record_stop`) | **0,03 %** (`idle1`: 0,02 %) | ≤ 0,5 |
-| `record.idle_after_wakeups_s` | 0,2 (`idle1`: 0,8) | — |
-| `record.idle_after_ui_mb` | 192,0 MB | ≤ 230 |
+| Métrica | Antes | Depois | Orçamento |
+|---|---|---|---|
+| `record.cpu_pct` (árvore, durante a gravação) | 42,1 % de um núcleo | 46,2 % (6 execuções: 37–50 %) | ≤ 60 |
+| `record.ui_cpu_pct` (snapshot, conversão e VP9 na interface) | 32,9 % | 34,0 % (28–37 %) | ≤ 45 |
+| `record.pss_mb` (árvore; `mem1`: ~221) | 669,7 MB | **490,4 MB** | ≤ 560 |
+| `record.ui_mb` (interface; `mem1`: ~93) | 379,5 MB | **206,1 MB** | — |
+| `record.frames` / `record.frames_skipped` (20 s) | 302 / 0 | 303 / 0 (15,1 quadros/s) | — / ≤ 15 |
+| `record.idle_after_cpu_pct` (60 s, 8 s depois do `record_stop`) | 0,03 % | **0,03 %** (`idle1`: 0,02 %) | ≤ 0,5 |
+| `record.idle_after_wakeups_s` | 0,2 | 0,2 (`idle1`: 0,8) | — |
+| `record.idle_after_ui_mb` | 192,0 MB | **118,3 MB** | ≤ 150 |
 
-- **Idle depois:** volta ao `idle1`. Numa primeira versão do cenário (5 s de espera, janela de 20 s) deu 0,6 %: é um resto passageiro do processo da página nos ~25 s seguintes ao `record_stop` (10 s com 1,0–1,5 %), não um timer que ficou.
-- **Memória durante a gravação:** a interface cresce ~250 MB nos primeiros ~2 s e fica estável (os buffers do GStreamer/libvpx e os quadros RGBA de 3,2 MB). Uma página lenta não faz crescer além disso (smoke: < 50 MB entre 3 s e 7 s de gravação de `heavy.html`).
-- **Memória depois:** o `record_stop` não devolve tudo ao sistema. A interface fica em ~192 MB (antes ~90). Com quatro gravações seguidas: 132 → 174 → 395 → 624 → 845 MB de PSS da interface, quase tudo anônimo. Com `MALLOC_ARENA_MAX=1` a mesma sequência fica em ~380 MB e para de crescer: é o malloc da glibc guardando as arenas das threads novas de cada pipeline, não um vazamento de objetos. Fica como pendência (ver o relatório da Task 6).
-- **Página lenta** (`heavy.html`, laço de 200 ms a cada 250 ms): 98–101 quadros e 23–24 pulados em 8 s; o vídeo mantém a velocidade real.
+- **De onde vinha a memória:** o `vp9enc` guarda até 25 quadros à frente (`lag-in-frames`, padrão 25) e abre 8 threads. Medido fora do Cesar (`gst-launch-1.0`, 300 quadros 1020×784): RSS máximo 298 MB com o padrão, 137 MB com `lag-in-frames=0`, 125 MB com `lag-in-frames=0 threads=2`. Além disso, cada quadro (3,2 MB) era copiado uma vez a mais (`to_vec`) antes do GStreamer; agora os bytes do `TextureDownloader` vão direto quando não há preenchimento nas linhas.
+- **Memória durante a gravação:** a interface sobe ~100 MB no primeiro segundo e fica estável (antes ~270 MB). Uma página lenta não faz crescer além disso (smoke: < 50 MB entre 3 s e 7 s de gravação de `heavy.html`).
+- **Memória depois:** o `record_stop` não devolve tudo ao sistema. Quatro gravações seguidas de 8 s (sonda fora do bench, PSS da interface depois de cada uma): 130 → 160 → 204 → 264 → 307 MB (antes da correção: 132 → 174 → 395 → 624 → 845). Com `MALLOC_ARENA_MAX=1` a mesma sequência fica em 134 → 162 → 173 → 165 MB e para de crescer: é o malloc da glibc guardando as arenas das threads novas de cada pipeline, não um vazamento de objetos. Aceito: devolver isso exigiria `malloc_trim` (FFI, `unsafe`), que o projeto não usa.
+- **Idle depois:** volta ao `idle1`. Numa versão do cenário com 5 s de espera e janela de 20 s deu 0,6 %: um resto passageiro do processo da página nos ~25 s seguintes ao `record_stop`, não um timer que ficou. Uma de seis execuções depois da correção deu 0,9 % (interface 0,63 %, 11 wakeups/s); as outras cinco, 0,0–0,23 %.
+- **Página lenta** (`heavy.html`, laço de 200 ms a cada 250 ms): ~100 quadros e ~24 pulados em 8 s; o vídeo mantém a velocidade real.
 - Tempo de quadro acima de 25 ms (`frames_over_25ms` do `perf_stats`) não serve aqui: ele mede só os quadros renderizados fora da tela pelo `perf_stats {frames}`/`perf_animate`, não a captura.
 
 ## Onde vai o tempo
