@@ -152,6 +152,7 @@ Toda fonte que acorda o app sem ação do usuário tem dono e motivo. Parado, o 
 
 | Decisão | Números | Commit |
 |---|---|---|
+| Modelo de cache `WebBrowser` em vez de `DocumentBrowser`: o cache HTTP em disco passa de 75 MB para até 1 GB por perfil (as 2 páginas de voltar/avançar não mudam) | 5 sites reais já ocupam 68–74 MB. Teste local com 120 MB de recursos, 2ª visita: 148 de 240 baixados de novo → **0**; 3,7 → **1,4 s**. Não acelera a 1ª visita. Com 5 sites não há diferença (8,6 × 8,5 s) | — |
 | Animação de dobrar a lateral mantida (o `WidthClip` já evita refazer o layout da lateral) | `perf_animate fold` com 20 abas: pior quadro **6,4 ms**, 0 quadros acima de 16,7 ms em 5 execuções | Task 9 |
 | Favicons guardados com no máximo 64 px | perfil real: 27 ícones, 1,7 MB decodificados (um de 512 px = 1 MB); com o limite, ≤ 16 KB cada | Task 8 |
 | Lista de bloqueio compilada mantida inteira (EasyList + EasyPrivacy) | só **2 MB residentes** por processo de página (o arquivo de 47 MB é mapeado sob demanda); o processo de página leve é bibliotecas (libwebkitgtk 34 MB, LLVM do Mesa 13 MB, JSC 11 MB) + ~17 MB anônimos | — |

@@ -59,8 +59,9 @@ impl WebKitFactory {
         let context = webkit6::WebContext::builder()
             .memory_pressure_settings(&pressure(WEB_PROCESS_MEMORY_LIMIT_MB))
             .build();
-        // Smaller caches than the default browser model; no page cache for back/forward.
-        context.set_cache_model(webkit6::CacheModel::DocumentBrowser);
+        // `DocumentBrowser` caps the HTTP disk cache at 75 MB, which five sites fill: revisits
+        // and woken tabs downloaded everything again. This one allows 1 GB (docs/performance.md).
+        context.set_cache_model(webkit6::CacheModel::WebBrowser);
         if let Some(manager) = session.website_data_manager() {
             manager.set_favicons_enabled(true);
         }
