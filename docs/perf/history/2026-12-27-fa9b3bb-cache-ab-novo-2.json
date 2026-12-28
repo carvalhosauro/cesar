@@ -1,0 +1,105 @@
+{
+ "schema": 1,
+ "date": "2026-12-27",
+ "commit": "fa9b3bb",
+ "dirty": true,
+ "label": "cache-ab-novo-2",
+ "profile": "profiling",
+ "machine": {
+  "kernel": "7.3.6-100.fc43.x86_64",
+  "cpus": 8,
+  "ram_mb": 7669
+ },
+ "scenarios": {
+  "_failed": [],
+  "_skipped": [],
+  "startup": {
+   "median": {
+    "socket_ms": 187,
+    "first_frame_ms": 354
+   },
+   "spread_pct": {
+    "socket_ms": 28.3,
+    "first_frame_ms": 25.7
+   },
+   "runs": [
+    {
+     "socket_ms": 144,
+     "first_frame_ms": 314
+    },
+    {
+     "socket_ms": 197,
+     "first_frame_ms": 405
+    },
+    {
+     "socket_ms": 187,
+     "first_frame_ms": 354
+    }
+   ]
+  },
+  "render": {
+   "median": {
+    "render_p50_us": 7409,
+    "render_p95_us": 22281,
+    "render_max_us": 24337,
+    "rows_p95_us": 413,
+    "renders": 153,
+    "renders_full": 51,
+    "renders_rows": 102,
+    "saves": 3,
+    "save_skips": 1,
+    "save_p95_us": 449
+   },
+   "spread_pct": {
+    "render_p50_us": 7.4,
+    "render_p95_us": 49.7,
+    "render_max_us": 175.3,
+    "rows_p95_us": 10.2,
+    "renders": 0.0,
+    "renders_full": 0.0,
+    "renders_rows": 0.0,
+    "saves": 0.0,
+    "save_skips": 0.0,
+    "save_p95_us": 51.9
+   },
+   "runs": [
+    {
+     "render_p50_us": 7803,
+     "render_p95_us": 22281,
+     "render_max_us": 24337,
+     "rows_p95_us": 413,
+     "renders": 153,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 3,
+     "save_skips": 1,
+     "save_p95_us": 432
+    },
+    {
+     "render_p50_us": 7409,
+     "render_p95_us": 26425,
+     "render_max_us": 59985,
+     "rows_p95_us": 394,
+     "renders": 153,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 3,
+     "save_skips": 1,
+     "save_p95_us": 665
+    },
+    {
+     "render_p50_us": 7258,
+     "render_p95_us": 15359,
+     "render_max_us": 17322,
+     "rows_p95_us": 436,
+     "renders": 153,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 3,
+     "save_skips": 1,
+     "save_p95_us": 449
+    }
+   ]
+  }
+ }
+}

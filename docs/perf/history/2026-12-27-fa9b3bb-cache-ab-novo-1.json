@@ -1,0 +1,105 @@
+{
+ "schema": 1,
+ "date": "2026-12-27",
+ "commit": "fa9b3bb",
+ "dirty": true,
+ "label": "cache-ab-novo-1",
+ "profile": "profiling",
+ "machine": {
+  "kernel": "7.3.6-100.fc43.x86_64",
+  "cpus": 8,
+  "ram_mb": 7669
+ },
+ "scenarios": {
+  "_failed": [],
+  "_skipped": [],
+  "startup": {
+   "median": {
+    "socket_ms": 164,
+    "first_frame_ms": 301
+   },
+   "spread_pct": {
+    "socket_ms": 47.6,
+    "first_frame_ms": 72.4
+   },
+   "runs": [
+    {
+     "socket_ms": 231,
+     "first_frame_ms": 515
+    },
+    {
+     "socket_ms": 153,
+     "first_frame_ms": 301
+    },
+    {
+     "socket_ms": 164,
+     "first_frame_ms": 297
+    }
+   ]
+  },
+  "render": {
+   "median": {
+    "render_p50_us": 7370,
+    "render_p95_us": 16795,
+    "render_max_us": 20576,
+    "rows_p95_us": 320,
+    "renders": 153,
+    "renders_full": 51,
+    "renders_rows": 102,
+    "saves": 3,
+    "save_skips": 1,
+    "save_p95_us": 374
+   },
+   "spread_pct": {
+    "render_p50_us": 26.6,
+    "render_p95_us": 18.2,
+    "render_max_us": 8.5,
+    "rows_p95_us": 8.8,
+    "renders": 0.0,
+    "renders_full": 0.0,
+    "renders_rows": 0.0,
+    "saves": 0.0,
+    "save_skips": 0.0,
+    "save_p95_us": 81.8
+   },
+   "runs": [
+    {
+     "render_p50_us": 8503,
+     "render_p95_us": 16795,
+     "render_max_us": 20576,
+     "rows_p95_us": 315,
+     "renders": 153,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 3,
+     "save_skips": 1,
+     "save_p95_us": 640
+    },
+    {
+     "render_p50_us": 7370,
+     "render_p95_us": 14022,
+     "render_max_us": 19476,
+     "rows_p95_us": 320,
+     "renders": 153,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 3,
+     "save_skips": 1,
+     "save_p95_us": 334
+    },
+    {
+     "render_p50_us": 6541,
+     "render_p95_us": 17086,
+     "render_max_us": 21216,
+     "rows_p95_us": 343,
+     "renders": 153,
+     "renders_full": 51,
+     "renders_rows": 102,
+     "saves": 3,
+     "save_skips": 1,
+     "save_p95_us": 374
+    }
+   ]
+  }
+ }
+}
